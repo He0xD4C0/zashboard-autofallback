@@ -52,6 +52,17 @@ class RuleSourceTests(unittest.TestCase):
         self.assertNotIn("external-controller", parsed)
         self.assertNotIn("path", parsed["rule-providers"]["example"])
 
+    def test_local_rules_reject_unmanaged_targets_and_catchalls(self):
+        for rule in (
+            "DOMAIN,example.com,OtherExit",
+            "AND,((NETWORK,UDP),(DST-PORT,443)),OtherExit",
+            "MATCH,出口",
+            "FINAL,DIRECT",
+        ):
+            with self.subTest(rule=rule), self.assertRaisesRegex(ValueError, "local rule on line 1"):
+                rulesets.validate_local_rules([rule])
+
+
     def test_legacy_targets_converge_to_single_exit(self):
         config = {
             "proxies": [{"name": "node"}],
@@ -119,6 +130,148 @@ class RuleTransactionTests(unittest.TestCase):
             self.assertIn("RULE-SET,subscription-Ads,DIRECT", installed["rules"])
             self.assertEqual(installed["rule-providers"]["subscription-Ads"], subscription)
             self.assertEqual(set(yaml.safe_load(manifest)["pinned-providers"]), {"Ads"})
+
+    def test_save_and_clear_local_rules_keeps_upstream_and_subscription_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            active = root / "active.yaml"
+            config = root / "config.yaml"
+            journal = root / ".update.json"
+            scratch = root / "scratch"
+            scratch.mkdir()
+            upstream = "DOMAIN,overlap.example,出口"
+            subscription = "DOMAIN,subscription.example,DIRECT"
+            local = "DOMAIN,overlap.example,DIRECT"
+            active.write_text(rulesets.encode({
+                "source": "https://example.com/rules.yaml",
+                "rules": [upstream],
+            }))
+            config.write_text(rulesets.encode({
+                "rules": [*merge.PINNED_RULES, upstream, subscription, "MATCH,出口"],
+            }))
+
+            with (
+                patch.multiple(rulesets, ACTIVE=active, CONFIG=config, JOURNAL=journal, RUNTIME=root, CACHE=root),
+                patch.object(merge, "SUB_RULES", True),
+                patch.object(rulesets.rules, "validate_bundle"),
+                patch.object(rulesets.rules, "live", return_value=[]),
+                patch.object(rulesets.reload, "reload", return_value=0),
+            ):
+                candidate, manifest = rulesets.stage_local_update(scratch, ["DOMAIN, overlap.example,DIRECT"])
+                rulesets.commit(candidate, manifest, "fixture")
+                self.assertEqual(yaml.safe_load(config.read_text())["rules"], [
+                    *merge.PINNED_RULES, local, upstream, subscription, "MATCH,出口",
+                ])
+                self.assertEqual(yaml.safe_load(active.read_text())["local-rules"], [local])
+
+                candidate, manifest = rulesets.stage_local_update(scratch, [])
+                rulesets.commit(candidate, manifest, "fixture")
+
+            self.assertEqual(yaml.safe_load(config.read_text())["rules"], [
+                *merge.PINNED_RULES, upstream, subscription, "MATCH,出口",
+            ])
+            saved = yaml.safe_load(active.read_text())
+            self.assertEqual(saved.get("local-rules", []), [])
+            self.assertEqual(saved["source"], "https://example.com/rules.yaml")
+            self.assertEqual(saved["rules"], [upstream])
+
+    def test_rule_source_update_keeps_local_rules_and_provider_dependencies(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            active = root / "active.yaml"
+            config = root / "config.yaml"
+            cache = root / "cache"
+            scratch = root / "scratch"
+            scratch.mkdir()
+            local_provider = {
+                "type": "file", "behavior": "domain", "format": "text",
+                "path": "rule-providers/local/Local",
+            }
+            local_file = cache / local_provider["path"]
+            local_file.parent.mkdir(parents=True)
+            local_file.write_text("local.example\n")
+            local = "RULE-SET,Local,DIRECT"
+            retained_provider = {
+                "type": "http", "behavior": "domain", "format": "text",
+                "url": "https://example.com/retained.list",
+            }
+            retained = "RULE-SET,Retained,出口"
+            old_upstream = "DOMAIN,old.example,DIRECT"
+            new_upstream = "DOMAIN,new.example,出口"
+            active.write_text(rulesets.encode({
+                "rules": [old_upstream],
+                "local-rules": [local, retained],
+                "rule-providers": {"Local": local_provider, "Retained": retained_provider},
+            }))
+            config.write_text(rulesets.encode({
+                "rules": [*merge.PINNED_RULES, local, retained, old_upstream, "MATCH,出口"],
+                "rule-providers": {"Local": local_provider, "Retained": retained_provider},
+            }))
+            manifest_url = "https://example.com/rules.yaml"
+
+            def download(url, path, _limit):
+                if url == retained_provider["url"]:
+                    path.write_text("retained.example\n")
+                    return
+                self.assertEqual(url, manifest_url)
+                path.write_text(rulesets.encode({
+                    "rules": [new_upstream],
+                    "local-rules": ["DOMAIN,remote-local.example,REJECT"],
+                }))
+
+            with (
+                patch.multiple(rulesets, ACTIVE=active, CONFIG=config, CACHE=cache, get=download),
+                patch.object(rulesets.rules, "validate_bundle"),
+            ):
+                candidate, manifest = rulesets.stage_update(scratch, manifest_url)
+
+            staged = yaml.safe_load(candidate.read_text())
+            self.assertEqual(staged["rules"], [*merge.PINNED_RULES, local, retained, new_upstream, "MATCH,出口"])
+            self.assertEqual(staged["rule-providers"]["Local"], local_provider)
+            self.assertEqual(staged["rule-providers"]["Retained"]["type"], "file")
+            saved = yaml.safe_load(manifest)
+            self.assertEqual(saved["source"], manifest_url)
+            self.assertEqual(saved["local-rules"], [local, retained])
+            self.assertEqual(saved["rule-providers"]["Local"], local_provider)
+            self.assertEqual(saved["rule-providers"]["Retained"], retained_provider)
+
+    def test_rule_source_update_migrates_legacy_preset_prefix_after_restart(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            seed = root / "preset.yaml"
+            active = root / "active.yaml"
+            config = root / "config.yaml"
+            scratch = root / "scratch"
+            scratch.mkdir()
+            local = "IP-CIDR,192.0.2.10/32,DIRECT,no-resolve"
+            fixed = merge.PINNED_RULES[0]
+            upstream = "DOMAIN,old.example,DIRECT"
+            subscription = "DOMAIN,subscription.example,出口"
+            seed.write_text(rulesets.encode({"rules": [fixed, upstream]}))
+            active.write_text(rulesets.encode({"rules": [local, fixed, upstream]}))
+            config.write_text(rulesets.encode({
+                "proxies": [{"name": "node"}],
+                "proxy-groups": [{"name": "出口", "proxies": ["node"]}],
+                "rules": [*merge.PINNED_RULES, local, upstream, subscription, "MATCH,出口"],
+            }))
+
+            replacement = "DOMAIN,new.example,DIRECT"
+
+            def download(_url, path, _limit):
+                path.write_text(rulesets.encode({"rules": [replacement]}))
+
+            with (
+                patch.multiple(rulesets, SEED=seed, ACTIVE=active, CONFIG=config, CACHE=root, get=download),
+                patch.object(merge, "SUB_RULES", True),
+            ):
+                candidate, manifest = rulesets.stage_update(scratch, "https://example.com/rules.yaml")
+
+            self.assertEqual(yaml.safe_load(candidate.read_text())["rules"], [
+                *merge.PINNED_RULES, local, replacement, subscription, "MATCH,出口",
+            ])
+            saved = yaml.safe_load(manifest)
+            self.assertEqual(saved["local-rules"], [local])
+            self.assertEqual(saved["rules"], [replacement])
 
     def test_failed_readiness_restores_previous_config_and_source(self):
         with tempfile.TemporaryDirectory() as temporary:

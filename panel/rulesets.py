@@ -21,6 +21,7 @@ JOURNAL = DIRECTORY / ".update.json"
 SEED = ROOT / "rules/henrychiao.yaml"
 MANIFEST_LIMIT = 512 * 1024
 PROVIDER_LIMIT = 16 * 1024**2
+LOCAL_REQUEST_LIMIT = 16 * 1024
 
 
 def https_source(url):
@@ -105,7 +106,7 @@ def fetch(url, target, limit):
     raise RuntimeError("too many ruleset redirects")
 
 
-def sanitize_document(path, url):
+def sanitize_document(path, url, local_rules=(), previous_providers=None):
     try:
         doc = rules.read_config(path)
     except yaml.YAMLError:
@@ -120,11 +121,20 @@ def sanitize_document(path, url):
         raise ValueError("ruleset must contain a rules list and optional rule-providers")
     if not merge._map_rules(entries):
         raise ValueError("ruleset must have entries besides MATCH or FINAL")
-    required = rules.required_rules({"rules": entries})
-    if required - providers.keys():
+    previous_providers = previous_providers or {}
+    local_providers = {name: spec for name, spec in previous_providers.items() if spec.get("type") == "file"}
+    # A local rule keeps its existing provider if a new upstream omits the definition.
+    local_dependencies = rules.required_rules({"rules": local_rules})
+    providers = {**{name: previous_providers[name] for name in local_dependencies & previous_providers.keys()},
+                 **providers}
+    required = rules.required_rules({"rules": [*entries, *local_rules]})
+    if required - providers.keys() - local_providers.keys():
         raise ValueError("ruleset references undefined rule-providers")
     output = {}
     for name in sorted(required):
+        if name in local_providers:
+            output[name] = local_providers[name]
+            continue
         spec = providers[name]
         if not re.fullmatch(r"[\w.-]{1,80}", name) or name in {".", ".."} or not isinstance(spec, dict):
             raise ValueError("invalid rule provider definition")
@@ -136,7 +146,38 @@ def sanitize_document(path, url):
             raise ValueError(f"unsupported rule provider: {name}")
         https_source(source)
         output[name] = {"type": "http", "behavior": behavior, "format": content_format, "url": source}
-    return {"source": url, "rules": entries, "rule-providers": output}
+    return {"source": url, "rules": entries, "rule-providers": {**output, **local_providers}}
+
+
+def validate_local_rules(entries):
+    if not isinstance(entries, list) or len(entries) > 100:
+        raise ValueError("enter up to 100 local rules, one per line")
+    result = []
+    for index, entry in enumerate(entries, 1):
+        if not isinstance(entry, str) or len(entry) > 2048 or any(ord(char) < 32 for char in entry):
+            raise ValueError(f"invalid local rule on line {index}")
+        rule = ",".join(part.strip() for part in entry.split(","))
+        if not rule or rule.startswith("#"):
+            continue
+        if (rule.count(",") < 2 or rule.split(",", 1)[0].upper() in {"MATCH", "FINAL", "SUB-RULE"}
+                or merge._map_rule(rule) != rule):
+            raise ValueError(f"local rule on line {index} needs a rule type and a supported target (DIRECT, 出口, REJECT, REJECT-DROP or PASS)")
+        result.append(rule)
+    if len(json.dumps(result, ensure_ascii=False).encode()) > LOCAL_REQUEST_LIMIT:
+        raise ValueError("local rules are too large")
+    return result
+
+
+def editable_document():
+    doc = rules.read_config(ACTIVE)
+    if "local-rules" not in doc and not doc.get("source") and SEED.is_file():
+        # Older installations could prepend their own rules to the bundled preset.
+        preset = rules.read_config(SEED).get("rules") or []
+        entries = doc.get("rules") or []
+        if preset and len(entries) > len(preset) and entries[-len(preset):] == preset:
+            doc["local-rules"] = validate_local_rules(entries[:-len(preset)])
+            doc["rules"] = preset
+    return doc
 
 
 def fetch_provider(name, spec, directory, _cache, _use_existing):
@@ -182,16 +223,30 @@ def recover():
 
 def stage_update(scratch, url):
     remote = scratch / "download.yaml"
+    installed = editable_document()
+    local = installed.get("local-rules") or []
+    current = installed.get("rule-providers") or {}
+    get(url, remote, MANIFEST_LIMIT)
+    doc = sanitize_document(remote, url, local, current)
+    doc["local-rules"] = local
+    return stage_manifest(scratch, doc, refresh_providers=True)
+
+
+def stage_local_update(scratch, entries):
+    doc = editable_document()
+    doc["local-rules"] = validate_local_rules(entries)
+    return stage_manifest(scratch, doc)
+
+
+def stage_manifest(scratch, doc, *, refresh_providers=False):
     staged = scratch / "ruleset.yaml"
     candidate = scratch / CONFIG.name
-    get(url, remote, MANIFEST_LIMIT)
-    doc = sanitize_document(remote, url)
     rules.atomic_text(staged, encode(doc))
     config = rules.read_config(CONFIG)
     subscription_rules = merge.installed_subscription_rules(config, ACTIVE)
     merge.apply_rules(config, subscription_rules, staged)
     rules.atomic_text(candidate, encode(config))
-    rules.prepare(candidate, CACHE, fetch=fetch_provider, force=True)
+    rules.prepare(candidate, CACHE, fetch=fetch_provider, force=refresh_providers)
     doc["pinned-providers"] = pinned_providers(candidate, doc)
     return candidate, encode(doc)
 

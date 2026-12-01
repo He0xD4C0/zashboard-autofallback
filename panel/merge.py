@@ -410,7 +410,8 @@ def _load_ruleset(path=None):
     if not isinstance(providers, dict) or not isinstance(rules, list) or not rules:
         raise SystemExit(f"rejected: ruleset {path} needs rule-providers and rules")
     pinned = doc.get("pinned-providers") or {}
-    return {name: pinned.get(name, spec) for name, spec in providers.items()}, [str(r) for r in rules]
+    local = [rule for rule in (doc.get("local-rules") or []) if rule not in PINNED_RULES]
+    return {name: pinned.get(name, spec) for name, spec in providers.items()}, [*local, *map(str, rules)]
 
 
 def _map_rule(rule: str) -> str:
@@ -508,11 +509,15 @@ def apply_rules(config, subscription_rules, path=None):
 
 def installed_subscription_rules(config, active):
     _, selected = _load_ruleset(active)
-    prefix = [*PINNED_RULES, *_map_rules(selected)]
+    curated = _map_rules(selected)
     rules = config["rules"]
-    if rules[:len(prefix)] != prefix or rules[-1] != f"MATCH,{EXIT_GROUP}":
-        raise ValueError("installed rules differ from the active ruleset; refresh configuration first")
-    return rules[len(prefix):-1]
+    if rules and rules[-1] == f"MATCH,{EXIT_GROUP}":
+        # Startup restore removes repeated copies of the project's fixed rules.
+        for entries in (curated, [rule for rule in curated if rule not in PINNED_RULES]):
+            prefix = [*PINNED_RULES, *entries]
+            if rules[:len(prefix)] == prefix:
+                return rules[len(prefix):-1]
+    raise ValueError("installed rules differ from the active ruleset; refresh configuration first")
 
 
 def _score_table() -> dict:

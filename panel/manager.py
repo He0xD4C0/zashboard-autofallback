@@ -1,5 +1,7 @@
 """Own the managed core process and serialize mutations of its persistent state."""
 
+from __future__ import annotations
+
 import fcntl
 import hmac
 import json
@@ -9,8 +11,10 @@ import secrets
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -23,7 +27,8 @@ from panel.runtime import (
 from tools.rules import atomic_text, read_config, required_rules
 
 LOG = logging.getLogger("panel")
-PUBLIC = {"start", "stop", "restart", "upgrade", "rollback", "rules"}
+RULE_TASKS = {"rules", "local-rules"}
+PUBLIC = {"start", "stop", "restart", "upgrade", "rollback"} | RULE_TASKS
 TASKS = {"refresh", "score", "purity", "validate", "watchdog"}
 
 
@@ -35,6 +40,7 @@ class Job:
     url: str = ""
     status: str = "running"
     message: str = ""
+    local_rules: list[str] | None = None
 
 
 class CoreManager:
@@ -105,11 +111,13 @@ class CoreManager:
                                  "message": job.message}
             return result
 
-    def submit(self, action, version="", skip_score=False, url=""):
+    def submit(self, action, version="", skip_score=False, url="", local_rules=None):
         if action == "upgrade" and (not isinstance(version, str) or not releases.TAG.fullmatch(version)):
             raise ValueError("enter an official release tag such as v1.19.33")
         if action == "rules":
             rulesets.https_source(url)
+        if action == "local-rules":
+            local_rules = rulesets.validate_local_rules(local_rules)
         with self.lock:
             if self.shutting_down.is_set():
                 raise RuntimeError("Panel is shutting down")
@@ -117,10 +125,10 @@ class CoreManager:
                 action in PUBLIC and self.jobs[self.active].action in TASKS and self.pending_lifecycle is None
             ):
                 raise RuntimeError("another Panel operation is running")
-            if action in ((TASKS - {"validate"}) | {"rules"}) and self.phase != "running":
+            if action in ((TASKS - {"validate"}) | RULE_TASKS) and self.phase != "running":
                 raise RuntimeError("Mihomo must be running for this task")
             identifier = secrets.token_hex(8)
-            self.jobs[identifier] = Job(action, version, skip_score, url)
+            self.jobs[identifier] = Job(action, version, skip_score, url, local_rules=local_rules)
             if len(self.jobs) > 64:
                 self.jobs.pop(next(iter(self.jobs)))
             if self.active is not None:
@@ -163,7 +171,7 @@ class CoreManager:
     def run_job(self, identifier):
         job = self.jobs[identifier]
         try:
-            if job.action in TASKS or job.action == "rules":
+            if job.action in TASKS | RULE_TASKS:
                 self.execute_task(job)
             else:
                 self.lifecycle(job)
@@ -209,15 +217,19 @@ class CoreManager:
             "MIHOMO_RULESET": str(rulesets.ACTIVE),
         }
 
-    def wait_task(self, name, binary, *flags, url=""):
-        with self.lock:
+    def wait_task(self, name, binary, *flags, url="", local_rules=None):
+        payload = tempfile.TemporaryFile(mode="w+t", encoding="utf-8") if local_rules is not None else nullcontext()
+        with payload as stdin, self.lock:
             if self.pending_lifecycle is not None:
                 raise RuntimeError("task interrupted by a lifecycle operation")
             env = self.task_env(binary)
             if name == "rules":
                 env["PANEL_RULESET_SOURCE"] = url
+            if stdin is not None:
+                json.dump(local_rules, stdin, ensure_ascii=False)
+                stdin.seek(0)
             self.child = self.spawn([sys.executable, "-m", "panel.jobs", name, *flags],
-                                    env=env, start_new_session=True)
+                                    env=env, stdin=stdin, start_new_session=True)
             child = self.child
         try:
             while True:
@@ -242,7 +254,8 @@ class CoreManager:
             flags.append("--skip-score")
         if job.action == "validate" and self.phase == "running":
             flags.append("--live")
-        if self.wait_task(job.action, releases.executable(version), *flags, url=job.url):
+        options = {"local_rules": job.local_rules} if job.action == "local-rules" else {}
+        if self.wait_task(job.action, releases.executable(version), *flags, url=job.url, **options):
             raise RuntimeError(f"{job.action} failed; see Panel logs")
 
     def stop_children(self):
@@ -431,10 +444,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, state)
         elif url.path == "/autofallback/rules":
             try:
-                source = read_config(rulesets.ACTIVE).get("source")
+                doc = rulesets.editable_document()
             except FileNotFoundError:
-                source = None
-            self.send_json(200, {"source": source})
+                doc = {}
+            except (OSError, ValueError):
+                self.send_json(500, {"error": "could not read the ruleset"})
+                return
+            self.send_json(200, {"source": doc.get("source"), "localRules": doc.get("local-rules") or []})
         elif url.path == "/autofallback/subscriptions":
             try:
                 status = self.server.core.subscription_status()
@@ -470,7 +486,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
         try:
             size = int(self.headers.get("Content-Length", 0))
-            limit = 8192 if subscription_request else 2048
+            limit = {"/autofallback/subscriptions": 8192,
+                     "/autofallback/core": rulesets.LOCAL_REQUEST_LIMIT + 128}.get(path, 2048)
             if not 1 <= size <= limit or self.headers.get_content_type() != "application/json":
                 raise ValueError("expected a small JSON request")
             body = json.loads(self.rfile.read(size))
@@ -480,7 +497,8 @@ class Handler(BaseHTTPRequestHandler):
                 identifier = self.server.core.update_subscriptions(body)
             else:
                 identifier = self.server.core.submit(
-                    body["action"], body.get("version", ""), body.get("skipScore") is True, body.get("url", "")
+                    body["action"], body.get("version", ""), body.get("skipScore") is True,
+                    body.get("url", ""), local_rules=body.get("rules"),
                 )
         except (ValueError, UnicodeError) as exc:
             self.send_json(400, {"error": str(exc) if not isinstance(exc, json.JSONDecodeError) else "invalid JSON"})

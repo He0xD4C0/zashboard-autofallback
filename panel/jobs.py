@@ -3,6 +3,7 @@
 import fcntl
 import gzip
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -270,8 +271,11 @@ def main():
                 env = {**os.environ, "MIHOMO_CONTROLLER_LOCK": str(RUNTIME / ".controller.lock")}
                 if script("tools/watchdog.py", env=env):
                     raise RuntimeError("watchdog failed")
-            elif operation == "rules":
-                candidate, rule_data = rulesets.stage_update(scratch, os.environ["PANEL_RULESET_SOURCE"])
+            elif operation in {"rules", "local-rules"}:
+                if operation == "rules":
+                    candidate, rule_data = rulesets.stage_update(scratch, os.environ["PANEL_RULESET_SOURCE"])
+                else:
+                    candidate, rule_data = rulesets.stage_local_update(scratch, json.load(sys.stdin))
                 check(candidate, CACHE)
                 rulesets.commit(candidate, rule_data, os.environ["MIHOMO_SECRET"])
             elif operation == "preflight":

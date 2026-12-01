@@ -8,6 +8,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from panel.manager import PUBLIC, TASKS
 from panel.runtime import MANAGER_PORT
@@ -15,7 +16,7 @@ from panel.runtime import MANAGER_PORT
 
 def request(path, body=None):
     headers = {"Authorization": "Bearer " + os.environ["MIHOMO_SECRET"], "Content-Type": "application/json"}
-    data = None if body is None else json.dumps(body).encode()
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
     req = urllib.request.Request(f"http://127.0.0.1:{MANAGER_PORT}{path}", data=data, headers=headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
@@ -34,6 +35,8 @@ def main():
             command.add_argument("version", help="official release tag, e.g. v1.19.33")
         if name == "rules":
             command.add_argument("url", help="public HTTPS URL of a Clash ruleset YAML")
+        if name == "local-rules":
+            command.add_argument("file", help="one Mihomo rule per line, or - to read stdin")
         if name == "refresh":
             command.add_argument("--skip-score", action="store_true", help="refresh subscriptions and rules only")
     args = parser.parse_args()
@@ -47,6 +50,9 @@ def main():
             payload["version"] = args.version
         if args.action == "rules":
             payload["url"] = args.url
+        if args.action == "local-rules":
+            content = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+            payload["rules"] = content.splitlines()
         if args.action == "refresh":
             payload["skipScore"] = args.skip_score
         job = request("/internal/tasks" if args.action in TASKS else path, payload)["job"]

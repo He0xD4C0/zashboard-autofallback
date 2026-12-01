@@ -27,6 +27,14 @@ docker compose -f compose.example.yaml exec panel panelctl validate
 
 在「内核管理」的「规则集」输入公开 HTTPS 链接并点击「更新规则」，或执行 `panelctl rules <https-url>`。链接应指向包含 `rules` 和可选 `rule-providers` 的 Clash YAML。Panel 下载新清单及其引用的文件，校验后热重载并保存到卷。失败时继续使用原规则。使用同一链接再次更新可获取该来源的新内容。
 
+在同一页的「本地规则」中每行填写一条 Mihomo 规则，例如 `DOMAIN,example.com,DIRECT`。保存后，内核按项目固定规则、本地规则、上游规则的顺序匹配。可用目标为 `DIRECT`、`出口`、`REJECT`、`REJECT-DROP` 和 `PASS`。如果本地规则引用 `RULE-SET`，规则清单需要提供对应定义。
+
+本地规则保存在数据卷的 `rules/active.yaml` 中，随订阅刷新、上游清单替换和 Panel 重建保留。保存空内容即可清空本地规则。也可用命令从标准输入保存。
+
+```bash
+docker compose -f compose.example.yaml exec -T panel panelctl local-rules - < local-rules.txt
+```
+
 ## 迁移现有开发栈
 
 1. 备份数据卷和旧部署，把现有 `.env` 复制到新的部署目录。默认项目名为 `mihomo-stack`，数据卷为 `mihomo-stack_data`。可用 `MIHOMO_DATA_VOLUME` 选择其他已存在的卷。
