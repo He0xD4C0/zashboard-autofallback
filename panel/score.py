@@ -118,7 +118,16 @@ def _api(path: str, timeout: float, secret: str, controller: str = CONTROLLER):
         return json.load(response)
 
 
+def _scoring_proxies():
+    source = runtime.PROBE_CONFIG if os.environ.get("PANEL_MANAGED_SINGLE_NODE") == "1" else CONFIG
+    with open(source, encoding="utf-8") as fh:
+        config = yaml.safe_load(fh) or {}
+    return config.get("proxies") or []
+
+
 def nodes(secret: str) -> list:
+    if os.environ.get("PANEL_MANAGED_SINGLE_NODE") == "1":
+        return [proxy["name"] for proxy in _scoring_proxies()]
     data = _api("/proxies", 10, secret)["proxies"]
     return [
         name
@@ -151,10 +160,9 @@ def probe(name: str, url: str, timeout_ms: int, secret: str, expected: str = "20
 
 
 @contextmanager
-def scoring_kernel(pool, secret):
-    with open(CONFIG, encoding="utf-8") as fh:
-        config = yaml.safe_load(fh)
-    proxies = config.get("proxies") or []
+def scoring_kernel(pool, secret, *, proxies=None, binary=None, listeners_enabled=True):
+    if proxies is None:
+        proxies = _scoring_proxies()
     if not set(pool).issubset(proxy["name"] for proxy in proxies):
         raise RuntimeError("active nodes differ from the installed Mihomo configuration")
 
@@ -164,7 +172,7 @@ def scoring_kernel(pool, secret):
         # Keep ports reserved until the config is ready so their numbers are distinct.
         with ExitStack() as sockets:
             ports = []
-            for _ in range(len(pool) + 1):
+            for _ in range(1 + (len(pool) if listeners_enabled else 0)):
                 listener = sockets.enter_context(socket.socket())
                 listener.bind(("127.0.0.1", 0))
                 ports.append(listener.getsockname()[1])
@@ -181,8 +189,8 @@ def scoring_kernel(pool, secret):
                 "listeners": listeners, "rules": ["MATCH,REJECT"],
             }, allow_unicode=True), encoding="utf-8")
 
-        binary = os.environ.get("MIHOMO_BINARY", "mihomo")
-        process = subprocess.Popen(runtime.kernel(binary, home, path), stdout=subprocess.DEVNULL,
+        executable = os.environ.get("MIHOMO_BINARY", "mihomo") if binary is None else binary
+        process = subprocess.Popen(runtime.kernel(executable, home, path), stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL)
         controller = f"http://{address}"
         try:
@@ -358,15 +366,14 @@ def main() -> int:
             ap.error("select at least one platform")
     prefer = tuple(p.strip() for p in args.prefer.split(",") if p.strip())
 
-    secret = _secret()
-    pool = nodes(secret)
-    if not pool:
-        print("no nodes in the controller", file=sys.stderr)
-        return 1
-
     try:
+        secret = _secret()
+        pool = nodes(secret)
+        if not pool:
+            print("no nodes available to score", file=sys.stderr)
+            return 1
         raw = measure(pool, chosen, args, secret)
-    except (OSError, RuntimeError) as exc:
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError, yaml.YAMLError) as exc:
         print(f"node scoring failed: {exc}", file=sys.stderr)
         return 1
 

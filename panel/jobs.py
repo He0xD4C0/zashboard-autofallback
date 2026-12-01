@@ -18,12 +18,12 @@ import yaml
 from panel import make_probe_config, merge, rulesets, subscriptions
 from panel.runtime import (
     API, ARTIFACTS, CACHE, CONFIG, DATA, PROBE_API, PROBE_CONFIG, PROBE_DIR, ROOT, RUNTIME,
-    atomic_copy, kernel, terminate, wait_ready,
+    atomic_copy, controller, kernel, terminate, wait_ready,
 )
 from tools import reload, rules, validate
 
 
-def binary():
+def configured_binary():
     return Path(os.environ["MIHOMO_BINARY"])
 
 
@@ -40,8 +40,9 @@ def prepare_dirs():
             raise RuntimeError(f"missing {name}; run tools/seed_dev.sh")
 
 
-def check(config, home):
-    result = subprocess.run(kernel(binary(), home, config, validate=True), capture_output=True, timeout=45)
+def check(config, home, *, binary=None):
+    executable = configured_binary() if binary is None else binary
+    result = subprocess.run(kernel(executable, home, config, validate=True), capture_output=True, timeout=45)
     if result.returncode:
         raise RuntimeError(f"Mihomo rejected {config.name}; check rule providers and configuration")
 
@@ -154,7 +155,7 @@ def score():
 
 def purity():
     path = Path(os.environ.get("MIHOMO_PURITY", ARTIFACTS / "purity.json"))
-    process = subprocess.Popen(kernel(binary(), PROBE_DIR, PROBE_CONFIG))
+    process = subprocess.Popen(kernel(configured_binary(), PROBE_DIR, PROBE_CONFIG))
     try:
         wait_ready(process, PROBE_API)
         result = script("tools/purity.py", "--pace", os.environ.get("PURITY_PACE", "1.5"),
@@ -200,20 +201,57 @@ def refresh(scratch, skip_score):
     return degraded
 
 
-def preflight():
+def _managed_inline_counts(config):
+    groups = config.get("proxy-groups") or []
+    if os.environ.get("PANEL_MANAGED_SINGLE_NODE") != "1" or not any(
+        group.get("name") == merge.EXIT_GROUP and group.get("type") == "select" for group in groups
+    ):
+        # Before migration the main core is still using the previous fallback group.
+        return None
+    proxies = config.get("proxies") or []
+    members = [proxy["name"] for proxy in proxies]
+    if len(groups) != 1 or len(members) != 1 or groups[0].get("proxies") != members:
+        raise RuntimeError("managed Mihomo configuration must have a single active exit")
+    providers = config.get("rule-providers") or {}
+    if not providers:
+        raise RuntimeError("managed Mihomo configuration has no inline rule sets")
+    expected = {}
+    for name, spec in providers.items():
+        payload = spec.get("payload")
+        if spec.get("type") != "inline" or not isinstance(payload, list) or not payload:
+            raise RuntimeError(f"managed Mihomo rule provider is not a populated inline set: {name}")
+        expected[name] = len(payload)
+    return expected
+
+
+def _check_installed_configs():
     check(CONFIG, CACHE)
     check(PROBE_CONFIG, PROBE_DIR)
     config = rules.read_config(CONFIG)
     providers = config.get("rule-providers") or {}
-    rules.validate_bundle(CACHE, providers, rules.required_rules(config))
+    required = rules.required_rules(config)
+    expected = _managed_inline_counts(config)
+    rules.validate_bundle(CACHE, providers, required if expected is None else required | expected.keys())
+    return config, required, expected
+
+
+def preflight():
+    _check_installed_configs()
 
 
 def validate_configs(check_live):
-    check(CONFIG, CACHE)
-    check(PROBE_CONFIG, PROBE_DIR)
-    config = rules.read_config(CONFIG)
-    required = rules.required_rules(config)
-    rules.validate_bundle(CACHE, config.get("rule-providers") or {}, required)
+    config, required, expected = _check_installed_configs()
+    if expected is not None:
+        if check_live:
+            loaded = controller("/providers/rules", API, secret=config["secret"])["providers"]
+            mismatches = set(loaded) ^ expected.keys()
+            mismatches.update(name for name, count in expected.items() if name in loaded and (
+                loaded[name].get("vehicleType") != "Inline" or loaded[name].get("ruleCount") != count
+            ))
+            if mismatches:
+                raise RuntimeError("managed Mihomo rule sets differ from the installed configuration: "
+                                   + ", ".join(sorted(mismatches)))
+        return
     if check_live and rules.live(API, config["secret"], required):
         raise RuntimeError("main Mihomo has unloaded rule sets")
     if validate.validate_tree(str(DATA)):

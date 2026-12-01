@@ -1,5 +1,5 @@
 <template>
-  <main class="mx-auto w-full max-w-2xl overflow-auto p-5">
+  <main class="mx-auto w-full max-w-4xl overflow-auto p-5">
     <RouterLink
       :to="{ name: activeBackend ? ROUTE_NAME.settings : ROUTE_NAME.setup }"
       class="btn btn-ghost btn-sm mb-3"
@@ -30,13 +30,13 @@
         <dd>{{ state.previous || '—' }}</dd>
       </dl>
       <div class="my-4 flex flex-wrap gap-2" :aria-busy="!!job">
-        <button class="btn btn-sm" :disabled="!!job || waiting || state.status === 'running'"
+        <button class="btn btn-sm" :disabled="busy || state.status === 'running'"
           @click="run('start')">{{ t('managedCoreStart') }}</button>
-        <button class="btn btn-sm" :disabled="!!job || waiting || state.status !== 'running'"
+        <button class="btn btn-sm" :disabled="busy || state.status !== 'running'"
           @click="run('stop')">{{ t('managedCoreStop') }}</button>
-        <button class="btn btn-sm" :disabled="!!job || waiting || state.status !== 'running'"
+        <button class="btn btn-sm" :disabled="busy || state.status !== 'running'"
           @click="run('restart')">{{ t('restartCore') }}</button>
-        <button class="btn btn-sm" :disabled="!!job || waiting || !state.previous"
+        <button class="btn btn-sm" :disabled="busy || !state.previous"
           @click="run('rollback')">{{ t('managedCoreRollback') }}</button>
       </div>
       <form class="flex flex-wrap items-end gap-2" @submit.prevent="run('upgrade')">
@@ -45,91 +45,38 @@
           <input v-model.trim="version" class="input input-bordered" placeholder="v1.19.33"
             pattern="v[0-9]+\.[0-9]+\.[0-9]+" required />
         </label>
-        <button class="btn btn-primary" :disabled="!!job || waiting">{{ t('upgradeCore') }}</button>
+        <button class="btn btn-primary" :disabled="busy">{{ t('upgradeCore') }}</button>
       </form>
 
-      <section v-if="subscriptionPool" class="mt-6 space-y-3">
-        <h2 class="font-semibold">{{ t('managedSubscriptions') }}</h2>
-        <ul v-if="subscriptionPool.subscriptions.length" class="divide-y divide-base-300">
-          <li v-for="source in subscriptionPool.subscriptions" :key="source.name" class="py-2">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="min-w-0">
-                <div class="break-all font-medium">{{ source.name }}</div>
-                <div class="break-all text-xs opacity-70">
-                  {{ source.host }} · {{ t(source.enabled ? 'managedSubscriptionEnabled' : 'managedSubscriptionDisabled') }}
-                  <span v-if="source.cached"> · {{ t('managedSubscriptionCached') }}</span>
-                </div>
-              </div>
-              <div class="flex flex-wrap gap-2">
-                <button class="btn btn-sm" :disabled="previewWorking"
-                  @click="previewSubscription({ action: 'preview', name: source.name })">
-                  {{ t('managedSubscriptionTestNodes') }}
-                </button>
-                <button class="btn btn-sm" :disabled="!!job || waiting || state.busy"
-                  :aria-expanded="editingSubscription === source.name"
-                  @click="startSubscriptionEdit(source.name)">
-                  {{ t('managedSubscriptionEdit') }}
-                </button>
-                <button class="btn btn-sm" :disabled="!!job || waiting || state.busy"
-                  @click="updateSubscription({ action: source.enabled ? 'disable' : 'enable', name: source.name })">
-                  {{ t(source.enabled ? 'managedSubscriptionDisable' : 'managedSubscriptionEnable') }}
-                </button>
-                <button class="btn btn-sm btn-ghost text-error" :disabled="!!job || waiting || state.busy"
-                  @click="updateSubscription({ action: 'delete', name: source.name })">{{ t('delete') }}</button>
-              </div>
-            </div>
-            <form v-if="editingSubscription === source.name" class="mt-2 flex flex-wrap items-end gap-2"
-              @submit.prevent="updateSubscription({ action: 'edit', name: source.name, url: subscriptionEditUrl })">
-              <label class="form-control min-w-40 flex-1">
-                <span class="mb-1 text-sm">{{ t('managedSubscriptionUrl') }}</span>
-                <input v-model.trim="subscriptionEditUrl" class="input input-bordered w-full" type="url"
-                  autocomplete="off" maxlength="2048" required />
-              </label>
-              <button type="button" class="btn" :disabled="previewWorking"
-                @click="previewDraft($event, source.name, subscriptionEditUrl)">
-                {{ t('managedSubscriptionPreviewLink') }}
-              </button>
-              <button type="submit" class="btn btn-primary" :disabled="!!job || waiting || state.busy">
-                {{ t('save') }}
-              </button>
-              <button type="button" class="btn btn-ghost" @click="startSubscriptionEdit('')">
-                {{ t('cancel') }}
-              </button>
-            </form>
-          </li>
-        </ul>
-        <p v-else class="text-sm opacity-70">{{ t('noData') }}</p>
-        <form class="flex flex-wrap items-end gap-2" @submit.prevent="addSubscription">
-          <label class="form-control">
-            <span class="mb-1 text-sm">{{ t('name') }}</span>
-            <input v-model.trim="subscriptionName" class="input input-bordered"
-              pattern="[a-z0-9][a-z0-9_\x2d]{0,31}" maxlength="32" required />
-          </label>
-          <label class="form-control min-w-0 flex-1">
-            <span class="mb-1 text-sm">{{ t('managedSubscriptionUrl') }}</span>
-            <input v-model.trim="subscriptionUrl" class="input input-bordered w-full" type="url"
-              autocomplete="off" maxlength="2048" required />
-          </label>
-          <label class="flex items-center gap-2 text-sm">
-            <input v-model="subscriptionEnabled" type="checkbox" class="checkbox checkbox-sm" />
-            {{ t('managedSubscriptionEnable') }}
-          </label>
-          <button type="button" class="btn" :disabled="previewWorking"
-            @click="previewDraft($event, subscriptionName, subscriptionUrl)">
-            {{ t('managedSubscriptionPreviewLink') }}
-          </button>
-          <button type="submit" class="btn btn-primary" :disabled="!!job || waiting || state.busy">
-            {{ t('managedSubscriptionAdd') }}
-          </button>
-        </form>
-        <div v-if="subscriptionPool.pending" class="flex flex-wrap items-center gap-2 text-sm">
-          <p role="status">{{ t('managedSubscriptionPending') }}</p>
-          <button v-if="state.status === 'running'" class="btn btn-sm"
-            :disabled="!!job || waiting || state.busy" @click="updateSubscription({ action: 'apply' })">
-            {{ t('managedSubscriptionApply') }}
-          </button>
+      <div v-if="pending || activeRevision !== undefined" class="mt-6 flex flex-wrap items-center justify-between gap-2">
+        <div class="text-sm">
+          <p v-if="activeRevision !== undefined">{{ t('managedActiveRevision', { revision: activeRevision }) }}</p>
+          <p v-if="pending && draftRevision !== undefined">{{ t('managedDraftRevision', { revision: draftRevision }) }}</p>
+          <p v-if="pending" role="status">{{ t('managedSubscriptionPending') }}</p>
         </div>
-      </section>
+        <button type="button" class="btn btn-primary btn-sm"
+          :disabled="busy || state.status !== 'running' || draftRevision === undefined" @click="applyDraft">
+          {{ t(pending ? 'apply' : 'refresh') }}
+        </button>
+      </div>
+      <p v-if="loadError" class="mt-3 text-sm text-error" role="status">{{ t('managedDraftLoadError') }}</p>
+
+      <div class="mt-6 space-y-6">
+        <ManagedSourceGroups v-if="subscriptions" kind="subscriptions" :groups="subscriptions.groups"
+          :disabled="busy || !readable.subscriptions" :preview-busy="previewWorking" :mutate="changeSubscriptions"
+          @preview="previewSubscription" />
+        <div v-if="rules" class="space-y-3">
+          <p v-if="rules.source" class="break-all text-sm">
+            {{ t('managedRulesCurrent') }} {{ rules.source }}
+            <code v-if="rules.officialRevision" :title="rules.officialRevision">{{ rules.officialRevision.slice(0, 12) }}</code>
+          </p>
+          <ManagedSourceGroups kind="rules" :groups="rules.groups" :disabled="busy || !readable.rules" :mutate="changeRules" />
+        </div>
+        <ManagedLocalRules v-if="rules" :rules="rules.localRules" :unapplied-rules="rules.unappliedLocalRules ?? []"
+          :disabled="busy || !readable.rules" :mutate="saveLocalRules" />
+        <ManagedNodes v-if="nodes" id="managed-nodes" :state="nodes" :disabled="busy || !readable.nodes || state.status !== 'running'"
+          @change="changeNode" />
+      </div>
 
       <DialogWrapper
         v-model="previewOpen"
@@ -175,50 +122,6 @@
           </button>
         </div>
       </DialogWrapper>
-
-      <section class="mt-6 space-y-2">
-        <h2 class="font-semibold">{{ t('managedRules') }}</h2>
-        <p v-if="ruleSource !== undefined" class="text-sm">
-          {{ t('managedRulesCurrent') }} {{ ruleSource || t('managedRulesPreset') }}
-        </p>
-        <form class="flex flex-wrap items-end gap-2" @submit.prevent="run('rules')">
-          <label class="form-control min-w-0 flex-1">
-            <span class="mb-1 text-sm">{{ t('managedRulesUrl') }}</span>
-            <input v-model.trim="rulesUrl" class="input input-bordered w-full" type="url"
-              placeholder="https://…" maxlength="1024" required />
-          </label>
-          <button class="btn btn-primary" :disabled="!!job || waiting || rulesLoading || state.status !== 'running'">
-            {{ t('managedRulesUpdate') }}
-          </button>
-        </form>
-        <p v-if="rulesUpdated" class="text-sm text-success" role="status">{{ t('managedRulesSaved') }}</p>
-        <form class="space-y-2 pt-3" @submit.prevent="run('local-rules')">
-          <label class="form-control">
-            <span class="mb-1 text-sm font-medium">{{ t('managedLocalRules') }}</span>
-            <textarea
-              v-model="localRulesText"
-              class="textarea textarea-bordered w-full font-mono"
-              aria-describedby="managed-local-rules-help"
-              rows="5"
-              spellcheck="false"
-              placeholder="DOMAIN-SUFFIX,example.com,DIRECT"
-              :disabled="!canEditLocalRules"
-            />
-          </label>
-          <p id="managed-local-rules-help" class="text-sm opacity-70">{{ t('managedLocalRulesHelp') }}</p>
-          <div v-if="rulesReadError" class="flex flex-wrap items-center gap-2">
-            <p class="text-sm text-error" role="alert">{{ t('managedLocalRulesUnavailable') }}</p>
-            <button type="button" class="btn btn-sm" :disabled="rulesLoading || waiting || !!job"
-              @click="refreshRules()">{{ t('managedLocalRulesRetry') }}</button>
-          </div>
-          <button class="btn btn-primary" :disabled="!canSaveLocalRules">
-            {{ t('managedLocalRulesSave') }}
-          </button>
-          <p v-if="localRulesUpdated" class="text-sm text-success" role="status">
-            {{ t('managedLocalRulesSaved') }}
-          </p>
-        </form>
-      </section>
     </template>
 
     <p v-if="job" class="mt-4 text-sm" role="status">{{ t('managedCoreWorking') }}</p>
@@ -230,85 +133,81 @@
 
 <script setup lang="ts">
 import DialogWrapper from '@/components/common/DialogWrapper.vue'
+import ManagedLocalRules from '@/components/managed/ManagedLocalRules.vue'
+import ManagedNodes from '@/components/managed/ManagedNodes.vue'
+import ManagedSourceGroups from '@/components/managed/ManagedSourceGroups.vue'
 import { ROUTE_NAME } from '@/constant'
 import { isManagedBackend, managedCoreUrl } from '@/helper/managed-core'
 import { activeBackend, backendList } from '@/store/setup'
+import type {
+  ManagedNodeChange,
+  ManagedNodesState,
+  ManagedPreview,
+  ManagedRevision,
+  ManagedRulesState,
+  ManagedSourceChange,
+  ManagedSourceState,
+} from '@/types/managed-panel'
 import { useIntervalFn } from '@vueuse/core'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 
-type CoreMutation =
-  | { action: 'start' | 'stop' | 'restart' | 'rollback' }
-  | { action: 'upgrade'; version: string }
-  | { action: 'rules'; url: string }
-  | { action: 'local-rules'; rules: string[] }
-type Action = CoreMutation['action']
-type SubscriptionMutation =
-  | { action: 'add'; name: string; url: string; enabled: boolean }
-  | { action: 'edit'; name: string; url: string }
-  | { action: 'delete' | 'enable' | 'disable'; name: string }
-  | { action: 'apply' }
-type SubscriptionPreviewRequest = { action: 'preview'; name: string; url?: string }
-type SubscriptionPreview = {
-  source: 'fresh' | 'cache'
-  nodes: { name: string; type: string; delayMs: number | null }[]
-}
-type SubscriptionPool = {
-  subscriptions: { name: string; enabled: boolean; host: string; cached: boolean }[]
-  pending: boolean
-}
+type Lifecycle = 'start' | 'stop' | 'restart' | 'rollback' | 'upgrade'
 type CoreState = {
   status: 'running' | 'stopped' | 'starting' | 'stopping' | 'failed'
   current: string | null
   previous: string | null
   message: string
   busy: boolean
-  job?: { action: Action | 'refresh'; status: 'running' | 'ok' | 'failed'; message: string }
+  pending?: boolean
+  job?: { status: string; message: string }
+}
+type SubscriptionPreview = {
+  name: string
+  source: 'fresh' | 'cache'
+  nodes: { name: string; type: string; delayMs: number | null }[]
 }
 
 const { t } = useI18n()
 const credential = ref(backendList.value.find(isManagedBackend)?.password || '')
 const state = ref<CoreState>()
 const version = ref('')
-const rulesUrl = ref('')
-const ruleSource = ref<string>()
-const rulesUpdated = ref(false)
-const localRulesText = ref('')
-const savedLocalRules = ref<string>()
-const localRulesUpdated = ref(false)
-const localRulesSubmitting = ref(false)
-const rulesLoading = ref(false)
-const rulesReadError = ref(false)
+const subscriptions = ref<ManagedSourceState>()
+const rules = ref<ManagedRulesState>()
+const nodes = ref<ManagedNodesState>()
+const route = useRoute()
+watch([() => route.hash, () => Boolean(nodes.value)], ([hash, loaded]) => {
+  if (hash === '#managed-nodes' && loaded) document.getElementById('managed-nodes')?.scrollIntoView()
+}, { flush: 'post' })
 const managedRulesUrl = new URL('./autofallback/rules', window.location.href)
 const subscriptionsUrl = new URL('./autofallback/subscriptions', window.location.href)
-const subscriptionPool = ref<SubscriptionPool>()
-const subscriptionName = ref('')
-const subscriptionUrl = ref('')
-const subscriptionEnabled = ref(true)
-const editingSubscription = ref('')
-const subscriptionEditUrl = ref('')
+const nodesUrl = new URL('./autofallback/nodes', window.location.href)
 const previewOpen = ref(false)
 const previewWorking = ref(false)
-const previewTarget = ref<SubscriptionPreviewRequest>()
+const previewTarget = ref<ManagedPreview>()
 const previewResult = ref<SubscriptionPreview>()
 const previewError = ref('')
 const job = ref('')
 const waiting = ref(false)
+const readable = ref({ subscriptions: false, rules: false, nodes: false })
 const error = ref('')
-const localRulesDraft = computed(() => localRulesText.value.split('\n')
-  .map((line) => line.trim())
-  .filter((line) => line && !line.startsWith('#')))
-const canEditLocalRules = computed(() => savedLocalRules.value !== undefined && !rulesReadError.value &&
-  !rulesLoading.value && !localRulesSubmitting.value && !job.value && !state.value?.busy &&
-  state.value?.status === 'running')
-const canSaveLocalRules = computed(() => canEditLocalRules.value && !waiting.value &&
-  localRulesDraft.value.join('\n') !== savedLocalRules.value)
+let reloadAfter = 0
 
-async function request(
-  url: URL,
-  body?: CoreMutation | SubscriptionMutation | SubscriptionPreviewRequest,
-  timeout = 5000,
-) {
+const busy = computed(() => waiting.value || !!job.value || !!state.value?.busy)
+const hasReadControls = ref(false)
+const loadError = computed(() => hasReadControls.value &&
+  (!readable.value.subscriptions || !readable.value.rules || !readable.value.nodes))
+const pending = computed(() => state.value?.pending || subscriptions.value?.pending || rules.value?.pending || nodes.value?.pending)
+const activeRevision = computed(() => nodes.value?.activeRevision ?? rules.value?.activeRevision ?? subscriptions.value?.activeRevision)
+const draftRevision = computed(() => readable.value.subscriptions && readable.value.rules &&
+  subscriptions.value?.revision === rules.value?.revision ? rules.value?.revision : undefined)
+
+class RequestError extends Error {
+  constructor(readonly status: number, message: string) { super(message) }
+}
+
+async function request<T>(url: URL, body?: object, timeout = 5000): Promise<T> {
   const response = await fetch(url, {
     method: body ? 'POST' : 'GET',
     headers: {
@@ -322,46 +221,52 @@ async function request(
   })
   if (response.status === 401) {
     state.value = undefined
-    subscriptionPool.value = undefined
-    savedLocalRules.value = undefined
-    localRulesText.value = ''
-    ruleSource.value = undefined
+    subscriptions.value = undefined
+    rules.value = undefined
+    nodes.value = undefined
+    readable.value = { subscriptions: false, rules: false, nodes: false }
+    hasReadControls.value = false
     previewOpen.value = false
-    startSubscriptionEdit('')
+    previewTarget.value = undefined
     job.value = ''
     error.value = t('unauthorizedTip')
     throw new Error(error.value)
   }
-  if (response.status === 404 && job.value && url.pathname === managedCoreUrl.pathname) {
-    job.value = ''
-    throw new Error(t('managedCoreUnavailable'))
-  }
-  const data = await response.json()
-  if (!response.ok) throw new Error(data.error || t('managedCoreUnavailable'))
+  if (response.status === 404 && url.pathname === managedCoreUrl.pathname) job.value = ''
+  if (response.status === 204 && body) return {} as T
+  const data = await response.json().catch(() => null)
+  if (!response.ok || !data) throw new RequestError(response.status, data?.error || t('managedCoreUnavailable'))
   return data
 }
 
-async function refreshRules(replaceDraft = false) {
-  if (rulesLoading.value) return
-  rulesLoading.value = true
-  try {
-    const { source, localRules } = await request(managedRulesUrl)
-    const currentSource = typeof source === 'string' ? source : ''
-    ruleSource.value = currentSource
-    rulesUrl.value = currentSource
-    if (!Array.isArray(localRules) || !localRules.every((line) => typeof line === 'string')) {
-      rulesReadError.value = true
-      return
-    }
-    const hasDraft = savedLocalRules.value !== undefined && localRulesText.value !== savedLocalRules.value
-    savedLocalRules.value = localRules.join('\n')
-    if (replaceDraft || !hasDraft) localRulesText.value = savedLocalRules.value
-    rulesReadError.value = false
-  } catch {
-    rulesReadError.value = true
-  } finally {
-    rulesLoading.value = false
+function isRevision(data?: ManagedRevision) {
+  return Number.isInteger(data?.revision) && Number.isInteger(data?.activeRevision)
+}
+
+async function reloadControls() {
+  const [nextSubscriptions, nextRules, nextNodes] = await Promise.allSettled([
+    request<ManagedSourceState>(subscriptionsUrl),
+    request<ManagedRulesState>(managedRulesUrl),
+    request<ManagedNodesState>(nodesUrl),
+  ])
+  reloadAfter = Date.now() + 8000
+  if (!state.value) return
+  const validSubscriptions = nextSubscriptions.status === 'fulfilled' &&
+    isRevision(nextSubscriptions.value) && Array.isArray(nextSubscriptions.value.groups)
+  const validRules = nextRules.status === 'fulfilled' && isRevision(nextRules.value) &&
+    Array.isArray(nextRules.value.groups) && Array.isArray(nextRules.value.localRules)
+  const validNodes = nextNodes.status === 'fulfilled' && isRevision(nextNodes.value) && Array.isArray(nextNodes.value.nodes)
+  if (validSubscriptions) {
+    subscriptions.value = nextSubscriptions.value
   }
+  if (validRules) {
+    rules.value = nextRules.value
+  }
+  if (validNodes) {
+    nodes.value = nextNodes.value
+  }
+  readable.value = { subscriptions: validSubscriptions, rules: validRules, nodes: validNodes }
+  hasReadControls.value = true
 }
 
 async function refresh() {
@@ -371,21 +276,16 @@ async function refresh() {
   try {
     const url = new URL(managedCoreUrl)
     if (job.value) url.searchParams.set('job', job.value)
-    const first = !state.value
-    const next: CoreState = await request(url)
+    const previous = state.value
+    const next = await request<CoreState>(url)
     state.value = next
-    if (next.job && next.job.status !== 'running') {
-      error.value = next.job.message
-      rulesUpdated.value = next.job.action === 'rules' && next.job.status === 'ok'
-      localRulesUpdated.value = next.job.action === 'local-rules' && next.job.status === 'ok'
+    const finished = next.job && next.job.status !== 'running'
+    if (finished) {
+      if (next.job?.status !== 'ok' && next.job?.message) error.value = next.job.message
       job.value = ''
     }
-    if (first || next.job?.status === 'ok' && (next.job.action === 'rules' || next.job.action === 'local-rules')) {
-      await refreshRules(next.job?.action === 'local-rules')
-      if (!state.value) return
-    }
-    if (!subscriptionPool.value || subscriptionPool.value.pending || next.job?.action === 'refresh') {
-      subscriptionPool.value = await request(subscriptionsUrl)
+    if (!previous || finished || previous.pending !== next.pending || Date.now() >= reloadAfter) {
+      await reloadControls()
     }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t('managedCoreUnavailable')
@@ -394,88 +294,65 @@ async function refresh() {
   }
 }
 
-async function run(action: Action) {
-  if (waiting.value || job.value) return
-  if (action === 'rules' && rulesLoading.value) return
-  if (action === 'local-rules' && !canSaveLocalRules.value) return
-  if (action !== 'start' && action !== 'rules' && action !== 'local-rules' &&
-    !window.confirm(t('managedCoreConfirm'))) return
-  error.value = ''
-  rulesUpdated.value = false
-  localRulesUpdated.value = false
-  localRulesSubmitting.value = action === 'local-rules'
-  waiting.value = true
-  try {
-    let body: CoreMutation
-    if (action === 'upgrade') body = { action, version: version.value }
-    else if (action === 'rules') body = { action, url: rulesUrl.value }
-    else if (action === 'local-rules') body = { action, rules: localRulesDraft.value }
-    else body = { action }
-    const data = await request(managedCoreUrl, body)
-    job.value = data.job
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : t('managedCoreUnavailable')
-  } finally {
-    localRulesSubmitting.value = false
-    waiting.value = false
-  }
-  void refresh()
-}
-
-async function updateSubscription(body: SubscriptionMutation) {
-  if (waiting.value || job.value) return
-  if (body.action === 'delete' && !window.confirm(t('managedSubscriptionConfirmDelete'))) return
+async function mutate(url: URL, body: object, timeout?: number) {
+  if (busy.value) return false
   error.value = ''
   waiting.value = true
   try {
-    const data = await request(subscriptionsUrl, body)
-    job.value = data.job || ''
-    if (body.action === 'add') {
-      subscriptionName.value = ''
-      subscriptionUrl.value = ''
-      subscriptionEnabled.value = true
-    }
-    if ((body.action === 'edit' || body.action === 'delete') && body.name === editingSubscription.value) {
-      startSubscriptionEdit('')
-    }
-    subscriptionPool.value = await request(subscriptionsUrl)
+    const result = await request<{ job?: string | null }>(url, body, timeout)
+    job.value = result.job || ''
+    if (!job.value) await reloadControls()
+    return true
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t('managedCoreUnavailable')
+    if (cause instanceof RequestError && cause.status === 409) await reloadControls()
+    return false
   } finally {
     waiting.value = false
-  }
-  void refresh()
-}
-
-function addSubscription() {
-  void updateSubscription({
-    action: 'add', name: subscriptionName.value, url: subscriptionUrl.value,
-    enabled: subscriptionEnabled.value,
-  })
-}
-
-function startSubscriptionEdit(name: string) {
-  if (name && editingSubscription.value === name) return
-  editingSubscription.value = name
-  subscriptionEditUrl.value = ''
-}
-
-function previewDraft(event: MouseEvent, name: string, url: string) {
-  const button = event.currentTarget as HTMLButtonElement
-  if (button.form?.reportValidity()) {
-    void previewSubscription({ action: 'preview', name, url })
+    if (job.value) void refresh()
   }
 }
 
-async function previewSubscription(body: SubscriptionPreviewRequest) {
-  if (previewWorking.value) return
+function run(action: Lifecycle) {
+  if (action !== 'start' && !window.confirm(t('managedCoreConfirm'))) return
+  void mutate(managedCoreUrl, action === 'upgrade' ? { action, version: version.value } : { action })
+}
+
+function applyDraft() {
+  const revision = draftRevision.value
+  if (revision !== undefined) void mutate(managedCoreUrl, { action: 'apply', revision })
+}
+
+function changeSubscriptions(change: ManagedSourceChange) {
+  const revision = readable.value.subscriptions ? subscriptions.value?.revision : undefined
+  return revision === undefined ? Promise.resolve(false) : mutate(subscriptionsUrl, { ...change, revision })
+}
+
+function changeRules(change: ManagedSourceChange) {
+  const revision = readable.value.rules ? rules.value?.revision : undefined
+  return revision === undefined ? Promise.resolve(false) : mutate(managedRulesUrl, { ...change, revision })
+}
+
+function saveLocalRules(entries: string[]) {
+  const revision = readable.value.rules ? rules.value?.revision : undefined
+  return revision === undefined ? Promise.resolve(false) : mutate(managedRulesUrl, { action: 'local-rules', rules: entries, revision })
+}
+
+function changeNode(change: ManagedNodeChange) {
+  const revision = readable.value.nodes ? nodes.value?.revision : undefined
+  if (revision !== undefined) void mutate(nodesUrl, { ...change, revision }, 60000)
+}
+
+async function previewSubscription(body: ManagedPreview) {
+  const revision = readable.value.subscriptions ? subscriptions.value?.revision : undefined
+  if (previewWorking.value || revision === undefined) return
   previewTarget.value = body
   previewResult.value = undefined
   previewError.value = ''
   previewWorking.value = true
   previewOpen.value = true
   try {
-    previewResult.value = await request(subscriptionsUrl, body, 60000)
+    previewResult.value = await request<SubscriptionPreview>(subscriptionsUrl, { ...body, revision }, 60000)
   } catch (cause) {
     previewError.value = cause instanceof Error ? cause.message : t('managedCoreUnavailable')
   } finally {

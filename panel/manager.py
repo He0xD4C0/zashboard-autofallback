@@ -21,7 +21,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from panel import merge, releases, rulesets, subscription_preview, subscriptions
+from panel import managed_nodes, managed_store, merge, releases, rulesets, subscription_preview, subscriptions
 from panel.runtime import (
     API, ARTIFACTS, CACHE, CONFIG, DATA, DIAGNOSTICS, MANAGER_PORT, PROBE_CONFIG, PROBE_DIR,
     RUNTIME, atomic_copy, kernel, terminate, wait_ready,
@@ -32,6 +32,7 @@ LOG = logging.getLogger("panel")
 RULE_TASKS = {"rules", "local-rules", "official-rules"}
 PUBLIC = {"start", "stop", "restart", "upgrade", "rollback"} | RULE_TASKS
 TASKS = {"refresh", "score", "purity", "validate", "watchdog"}
+MANAGED_JOBS = {"apply", "managed-select", "managed-probe"}
 
 
 @dataclass
@@ -43,6 +44,7 @@ class Job:
     status: str = "running"
     message: str = ""
     local_rules: list[str] | None = None
+    payload: dict | None = None
 
 
 class CoreManager:
@@ -67,6 +69,10 @@ class CoreManager:
         if not isinstance(settings, dict) or type(settings.get("autoFallback")) is not bool:
             raise ValueError("Panel settings must contain an autoFallback boolean")
         self.settings = settings
+        self.managed = None
+        if os.environ.get("PANEL_MANAGED_SINGLE_NODE") == "1":
+            from panel.control_plane import ManagedControl
+            self.managed = ManagedControl(self.subscription_pool, self.subscription_cache, self.secret)
         self.initial = os.environ.get("MIHOMO_INITIAL_VERSION", "v1.19.33")
         self.core = None
         self.phase = "stopped" if self.state["desired"] == "stopped" else "starting"
@@ -115,6 +121,8 @@ class CoreManager:
         with self.lock:
             result = {**self.state, "status": self.phase, "message": self.message,
                       "busy": self.active is not None, "autoFallback": self.settings["autoFallback"]}
+            if self.managed:
+                result.update(self.managed.revisions())
             if identifier is not None:
                 job = self.jobs.get(identifier)
                 if job is None:
@@ -150,7 +158,7 @@ class CoreManager:
         with self.lock:
             if self.settings["autoFallback"] == enabled:
                 return
-            if enabled and self.phase == "running":
+            if enabled and self.phase == "running" and not self.managed:
                 self.clear_exit_pin()
             settings = {**self.settings, "autoFallback": enabled}
             atomic_text(self.settings_file, json.dumps(settings))
@@ -158,11 +166,15 @@ class CoreManager:
 
     def manual_selection(self, path, method, body, origin):
         with self.lock:
+            if self.managed:
+                raise RuntimeError("select a node through the Panel node pool")
             if self.settings["autoFallback"]:
                 raise RuntimeError("manual selection is locked while automatic fallback is enabled")
             return self.selection_request(path, method, body, origin)
 
-    def submit(self, action, version="", skip_score=False, url="", local_rules=None):
+    def submit(self, action, version="", skip_score=False, url="", local_rules=None, payload=None):
+        if self.managed and action in RULE_TASKS:
+            raise RuntimeError("edit routing sources under Panel Rules and apply the draft")
         if action == "upgrade" and (not isinstance(version, str) or not releases.TAG.fullmatch(version)):
             raise ValueError("enter an official release tag such as v1.19.33")
         if action == "rules":
@@ -176,10 +188,12 @@ class CoreManager:
                 action in PUBLIC and self.jobs[self.active].action in TASKS and self.pending_lifecycle is None
             ):
                 raise RuntimeError("another Panel operation is running")
-            if action in ((TASKS - {"validate"}) | RULE_TASKS) and self.phase != "running":
+            if action in ((TASKS - {"validate"}) | RULE_TASKS | MANAGED_JOBS) and self.phase != "running":
                 raise RuntimeError("Mihomo must be running for this task")
+            if action == "apply":
+                managed_store.assert_revision(self.managed.state, payload or {})
             identifier = secrets.token_hex(8)
-            self.jobs[identifier] = Job(action, version, skip_score, url, local_rules=local_rules)
+            self.jobs[identifier] = Job(action, version, skip_score, url, local_rules=local_rules, payload=payload)
             if len(self.jobs) > 64:
                 self.jobs.pop(next(iter(self.jobs)))
             if self.active is not None:
@@ -191,18 +205,23 @@ class CoreManager:
             return identifier
 
     def subscription_status(self):
+        if self.managed:
+            return self.managed.listing("subscriptions")
         with self.lock:
             return subscriptions.listing(self.subscription_pool, self.subscription_cache)
 
     def preview_subscription(self, body):
         with self.lock:
-            entry = subscriptions.preview_entry(self.subscription_pool, body)
             version = self.state["current"]
             if not version:
                 raise RuntimeError("Mihomo has no installed version")
             if self.shutting_down.is_set():
                 raise RuntimeError("Panel is shutting down")
-            cache = self.subscription_cache / subscriptions.cache_key(entry) if "url" not in body else None
+            if self.managed:
+                entry, cache = self.managed.preview_entry(body)
+            else:
+                entry = subscriptions.preview_entry(self.subscription_pool, body)
+                cache = self.subscription_cache / subscriptions.cache_key(entry) if "url" not in body else None
         if not self.preview_lock.acquire(blocking=False):
             raise RuntimeError("another subscription preview is running")
         try:
@@ -224,6 +243,28 @@ class CoreManager:
                     return self.submit("refresh", skip_score=True)
             return None
 
+    def edit_managed(self, kind, body):
+        with self.lock:
+            if self.shutting_down.is_set() or (self.active and self.jobs[self.active].action in {"apply", "refresh", "start"}):
+                raise RuntimeError("another Panel operation is running")
+            self.managed.edit(kind, body)
+
+    def node_request(self, body):
+        with self.lock:
+            managed_store.assert_revision(self.managed.state, body)
+            if body["action"] == "mode":
+                enabled = managed_store.bool_field(body, "enabled", self.settings["autoFallback"])
+                self.set_auto_fallback(enabled)
+                return None
+            if body["action"] == "select":
+                if self.settings["autoFallback"]:
+                    raise RuntimeError("manual selection is locked while automatic fallback is enabled")
+                if managed_nodes.find_node(self.managed.pool(), body.get("id")) is None:
+                    raise ValueError("node not found")
+                managed_store.bool_field(body, "disconnect", False)
+                return self.submit("managed-select", payload=body)
+            return self.submit("managed-probe", payload=body)
+
     def interrupt_job(self):
         try:
             os.killpg(self.child.pid, signal.SIGTERM)
@@ -238,7 +279,9 @@ class CoreManager:
     def run_job(self, identifier):
         job = self.jobs[identifier]
         try:
-            if job.action in TASKS | RULE_TASKS:
+            if self.managed and job.action in MANAGED_JOBS | {"refresh", "watchdog"}:
+                self.execute_managed(job)
+            elif job.action in TASKS | RULE_TASKS:
                 self.execute_task(job)
             else:
                 self.lifecycle(job)
@@ -265,7 +308,7 @@ class CoreManager:
                     if subscriptions.pending_marker(self.subscription_pool).exists():
                         interval = min(interval, self.watchdog_interval)
                     self.next_refresh = time.monotonic() + interval
-                if job.action == "watchdog":
+                if job.action in {"watchdog", "managed-probe"} and not (job.payload or {}).get("id"):
                     self.next_watchdog = time.monotonic() + self.watchdog_interval
                 self.active = None
                 if self.pending_lifecycle is not None and not self.shutting_down.is_set():
@@ -325,6 +368,34 @@ class CoreManager:
         if self.wait_task(job.action, releases.executable(version), *flags, url=job.url, **options):
             raise RuntimeError(f"{job.action} failed; see Panel logs")
 
+    def execute_managed(self, job):
+        binary = releases.executable(self.state["current"])
+        if job.action in {"apply", "refresh"}:
+            revision = job.payload["revision"] if job.action == "apply" else None
+            self.managed.activate(binary, revision=revision)
+            if job.action == "refresh" and not job.skip_score:
+                if os.environ.get("PURITY_ENABLED", "1") == "1" and self.wait_task("purity", binary):
+                    LOG.warning("Purity probe unavailable; scoring continues")
+                if self.wait_task("score", binary):
+                    LOG.warning("Candidate scoring unavailable; using the last scores")
+        elif job.action == "managed-select":
+            node = managed_nodes.find_node(self.managed.pool(), job.payload["id"])
+            if node is None:
+                raise RuntimeError("candidate was removed")
+            if self.settings["autoFallback"]:
+                raise RuntimeError("manual selection is locked while automatic fallback is enabled")
+            self.managed.require_healthy(binary, node)
+            job.message = self.managed.switch(binary, node, preferred=True, disconnect=job.payload.get("disconnect", False)) or ""
+        elif (job.payload or {}).get("id"):
+            self.managed.probe_one(binary, job.payload["id"])
+        else:
+            reason = self.managed.health_check(binary, self.settings["autoFallback"])
+            if reason:
+                job.message = reason
+                LOG.info("Panel selected a new active exit (%s)", reason)
+            if self.wait_task("watchdog", binary):
+                LOG.warning("Managed route diagnostics unavailable")
+
     def stop_children(self):
         with self.lock:
             core, watchdog = self.core, self.watchdog
@@ -342,11 +413,11 @@ class CoreManager:
             with self.lock:
                 if self.shutting_down.is_set():
                     raise RuntimeError("Panel is shutting down")
-                if self.settings["autoFallback"]:
+                if self.settings["autoFallback"] and not self.managed:
                     self.clear_exit_pin()
                 self.phase = "running"
                 self.retry = 0
-                self.next_refresh = time.monotonic() + min(30, self.refresh_interval)
+                self.next_refresh = time.monotonic() + (self.refresh_interval if self.managed else min(30, self.refresh_interval))
                 self.next_watchdog = time.monotonic() + min(30, self.watchdog_interval)
         except Exception:
             terminate(core)
@@ -363,8 +434,13 @@ class CoreManager:
             self.phase = "starting"
         tag = self.state["current"] or self.initial
         binary = releases.install(tag)
-        if self.wait_task("bootstrap", binary):
-            raise RuntimeError("could not prepare Mihomo configuration; see Panel logs")
+        if not self.managed or not CONFIG.is_file():
+            if self.wait_task("bootstrap", binary):
+                raise RuntimeError("could not prepare Mihomo configuration; see Panel logs")
+        if self.managed:
+            for path in (ARTIFACTS, CACHE, PROBE_DIR):
+                path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self.managed.activate(binary, initial=True)
         self.start_core(binary, tag)
         if self.state["current"] is None:
             self.store(current=tag)
@@ -446,6 +522,12 @@ class CoreManager:
                 if self.active is None and self.state["desired"] == "running" and now >= self.next_start:
                     self.submit("start")
                 return
+            if self.managed:
+                if self.active is None and now >= self.next_watchdog:
+                    self.submit("managed-probe")
+                elif self.active is None and now >= self.next_refresh:
+                    self.submit("refresh")
+                return
             if self.watchdog is None and now >= self.next_watchdog and (
                 self.active is None or self.jobs[self.active].action != "watchdog"
             ):
@@ -506,7 +588,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"status": "ok"})
             return
         if url.path not in {"/autofallback/core", "/autofallback/state.json",
-                            "/autofallback/rules", "/autofallback/subscriptions"}:
+                            "/autofallback/rules", "/autofallback/subscriptions", "/autofallback/nodes"}:
             self.send_json(404, {"error": "not found"})
             return
         if not self.authenticated():
@@ -520,6 +602,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_json(200, state)
         elif url.path == "/autofallback/rules":
+            if self.server.core.managed:
+                self.send_json(200, self.server.core.managed.listing("rules"))
+                return
             try:
                 doc = rulesets.editable_document()
             except FileNotFoundError:
@@ -535,6 +620,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(500, {"error": "could not read subscription pool"})
             else:
                 self.send_json(200, status)
+        elif url.path == "/autofallback/nodes":
+            core = self.server.core
+            if core.managed:
+                self.send_json(200, core.managed.nodes(core.settings["autoFallback"]))
+            else:
+                self.send_json(404, {"error": "managed node pool is disabled"})
         else:
             try:
                 snapshot = (DIAGNOSTICS / "state.json").read_bytes()
@@ -548,9 +639,12 @@ class Handler(BaseHTTPRequestHandler):
         subscription_request = path == "/autofallback/subscriptions"
         preview_request = False
         policy_request = path == "/autofallback/policy"
+        managed = self.server.core.managed
         actions = {
-            "/autofallback/core": PUBLIC, "/internal/tasks": TASKS,
-            "/autofallback/subscriptions": subscriptions.MUTATIONS | {"preview"},
+            "/autofallback/core": (PUBLIC | {"apply"}) if managed else PUBLIC, "/internal/tasks": TASKS,
+            "/autofallback/subscriptions": (managed_store.GROUP_ACTIONS if managed else subscriptions.MUTATIONS) | {"preview"},
+            "/autofallback/rules": managed_store.GROUP_ACTIONS | {"local-rules"} if managed else None,
+            "/autofallback/nodes": {"select", "mode", "probe"} if managed else None,
         }.get(path)
         if actions is None and not policy_request:
             self.send_json(404, {"error": "not found"})
@@ -565,7 +659,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
         try:
             size = int(self.headers.get("Content-Length", 0))
-            limit = {"/autofallback/subscriptions": 8192,
+            limit = {"/autofallback/subscriptions": 16384, "/autofallback/rules": 16384,
                      "/autofallback/core": rulesets.LOCAL_REQUEST_LIMIT + 128}.get(path, 2048)
             if not 1 <= size <= limit or self.headers.get_content_type() != "application/json":
                 raise ValueError("expected a small JSON request")
@@ -581,12 +675,17 @@ class Handler(BaseHTTPRequestHandler):
             preview_request = subscription_request and body["action"] == "preview"
             if preview_request:
                 result = self.server.core.preview_subscription(body)
+            elif managed and path in {"/autofallback/subscriptions", "/autofallback/rules"}:
+                self.server.core.edit_managed(path.rsplit("/", 1)[1], body)
+                identifier = None
+            elif managed and path == "/autofallback/nodes":
+                identifier = self.server.core.node_request(body)
             elif subscription_request:
                 identifier = self.server.core.update_subscriptions(body)
             else:
                 identifier = self.server.core.submit(
                     body["action"], body.get("version", ""), body.get("skipScore") is True,
-                    body.get("url", ""), local_rules=body.get("rules"),
+                    body.get("url", ""), local_rules=body.get("rules"), payload=body,
                 )
         except (ValueError, UnicodeError) as exc:
             self.send_json(400, {"error": str(exc) if not isinstance(exc, json.JSONDecodeError) else "invalid JSON"})

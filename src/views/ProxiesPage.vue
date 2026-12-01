@@ -11,6 +11,10 @@
       ref="proxiesRef"
       @scroll.passive="handleScroll"
     >
+      <RouterLink v-if="isManagedBackend(activeBackend)" class="btn btn-sm m-3"
+        :to="{ name: 'managed-core', hash: '#managed-nodes' }">
+        {{ t('managedNodes') }}
+      </RouterLink>
       <ProxiesCtrl />
       <FolderTopBar v-if="foldersUiVisible" />
       <div
@@ -54,12 +58,17 @@ import ProxyGroupChainModal from '@/components/proxies/ProxyGroupChainModal.vue'
 import { usePaddingForViews } from '@/composables/use-padding-for-views'
 import { disableProxiesPageScroll, renderProxiesPageItems } from '@/helper/proxies'
 import { PROXY_TAB_TYPE } from '@/constant'
+import { isManagedBackend } from '@/helper/managed-core'
 import { isMiddleScreen } from '@/helper/utils'
 import { fetchProxies } from '@/assembly/proxies'
 import { disableProxiesPageTextSelect, twoColumnProxyGroup } from '@/store/settings'
 import { folderManagerOpen, isProxyFolderModeActive } from '@/store/proxy-folders'
+import { activeBackend } from '@/store/setup'
 import { useResizeObserver, useSessionStorage } from '@vueuse/core'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
 
 const { padding } = usePaddingForViews({
   offsetTop: 0,

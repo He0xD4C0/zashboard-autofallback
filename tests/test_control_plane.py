@@ -1,0 +1,199 @@
+"""Exercise managed publication against private, temporary artifacts."""
+
+import os
+import tempfile
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+from panel import control_plane, managed_nodes, subscriptions
+
+
+def proxy(name, port):
+    return {"name": name, "type": "socks5", "server": "127.0.0.1", "port": port}
+
+
+class ControlPlaneTests(unittest.TestCase):
+    def setUp(self):
+        cleanup = ExitStack()
+        self.addCleanup(cleanup.close)
+        self.root = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
+        artifacts, runtime, cache, probe_home, legacy_cache = (
+            self.root / part for part in ("artifacts", "runtime", "cache", "probe", "subscription-cache")
+        )
+        for path in (artifacts, runtime, cache, probe_home, legacy_cache):
+            path.mkdir()
+        self.main_path = artifacts / "config.yaml"
+        self.probe_path = artifacts / "probe-config.yaml"
+        self.legacy_pool = self.root / "subscriptions.yaml"
+        self.legacy_cache = legacy_cache
+        self.first = proxy("first", 1081)
+        self.backup = proxy("preferred", 1082)
+        self.source = {"name": "legacy", "url": "https://fixture.example/sub?token=private-token"}
+        self.legacy_pool.write_text(yaml.safe_dump({"subscriptions": [self.source]}))
+        self.saved_subscription = legacy_cache / subscriptions.cache_key(self.source)
+        self.saved_subscription.write_text(yaml.safe_dump({"proxies": [self.first, self.backup]}))
+        self.main_path.write_text(yaml.safe_dump({
+            "proxies": [self.first, self.backup], "rules": ["MATCH,出口"], "secret": "fixture",
+            "proxy-groups": [{"name": "出口", "type": "fallback", "proxies": ["first", "preferred"]}],
+        }, allow_unicode=True))
+        self.probe_path.write_text(yaml.safe_dump({"proxies": [self.first, self.backup]}))
+        self.official = {
+            "private_domains": ["+.local"], "private_ips": ["10.0.0.0/8"],
+            "overseas_domains": ["+.foreign.example"], "mainland_domains": ["+.mainland.example"],
+            "mainland_ips": ["192.0.2.0/24"], "revision": "a" * 40,
+        }
+        cleanup.enter_context(patch.multiple(
+            control_plane, DATA=self.root, ARTIFACTS=artifacts, RUNTIME=runtime, CACHE=cache,
+            CONFIG=self.main_path, PROBE_CONFIG=self.probe_path, PROBE_DIR=probe_home,
+        ))
+        cleanup.enter_context(patch.object(control_plane.rulesets, "editable_document", return_value={
+            "local-rules": ["DOMAIN,old.example,DIRECT", "RULE-SET,unsupported,REJECT"],
+        }))
+        cleanup.enter_context(patch.object(control_plane.merge, "_local_nodes", return_value=[]))
+        cleanup.enter_context(patch.object(control_plane.merge, "read_startup_template", return_value={"mode": "rule"}))
+        cleanup.enter_context(patch.object(control_plane.merge, "API_SECRET", "fixture"))
+        cleanup.enter_context(patch.object(control_plane.managed_rules, "fetch_official", return_value=self.official))
+        cleanup.enter_context(patch.object(control_plane.subscriptions, "download", return_value=None))
+        self.check_configs = cleanup.enter_context(patch.object(control_plane.jobs, "check"))
+        cleanup.enter_context(patch.dict(os.environ, {"PANEL_MIGRATION_ACTIVE": "preferred"}))
+        self.panel = self.open_panel()
+
+    def open_panel(self):
+        return control_plane.ManagedControl(self.legacy_pool, self.legacy_cache, "fixture")
+
+    def config(self):
+        return yaml.safe_load(self.main_path.read_text())
+
+    def migrate(self):
+        self.panel.activate("fake-binary", initial=True)
+        return managed_nodes.find_node(self.panel.pool(), self.panel.state["activeId"])
+
+    def test_migration_preserves_fixed_selection_and_all_probe_candidates(self):
+        active = self.migrate()
+        self.assertEqual(active.name, "preferred")
+        self.assertEqual(self.panel.state["preferredId"], active.id)
+        self.assertEqual(self.config()["proxies"], [self.backup])
+        self.assertEqual(self.config()["proxy-groups"], [{
+            "name": "出口", "type": "select", "proxies": ["preferred"],
+        }])
+        self.assertEqual(yaml.safe_load(self.probe_path.read_text())["proxies"], [self.first, self.backup])
+        self.assertEqual(self.panel.state["draft"]["localRules"], ["DOMAIN,old.example,DIRECT"])
+        self.assertEqual(self.panel.state["draft"]["unappliedLocalRules"], ["RULE-SET,unsupported,REJECT"])
+        self.assertEqual(self.check_configs.call_count, 2)
+        reopened = self.open_panel()
+        self.assertEqual(reopened.state["activeId"], active.id)
+        self.assertEqual([node.name for node in reopened.pool()], ["first", "preferred"])
+
+    def test_listing_redacts_source_secrets_and_stale_edits_do_not_publish(self):
+        active = self.migrate()
+        initial = self.panel.listing("subscriptions")
+        self.assertEqual(initial["subscriptions"][0]["host"], "fixture.example")
+        self.assertNotIn("private-token", str(initial))
+        self.assertNotIn("url", initial["subscriptions"][0])
+        before = self.main_path.read_bytes()
+        self.panel.edit("subscriptions", {"action": "save-group", "name": "Backup group",
+                                         "revision": initial["revision"]})
+        edited = self.panel.listing("subscriptions")
+        self.assertTrue(edited["pending"])
+        self.assertEqual(edited["groups"][-1]["name"], "Backup group")
+        self.assertEqual(self.open_panel().state["activeId"], active.id)
+        with self.assertRaisesRegex(RuntimeError, "settings changed"):
+            self.panel.edit("subscriptions", {"action": "save-group", "name": "Stale request",
+                                             "revision": initial["revision"]})
+        self.assertEqual(self.main_path.read_bytes(), before)
+
+    def test_live_selection_replaces_only_the_active_node(self):
+        self.migrate()
+        before = self.config()
+        probe = self.probe_path.read_bytes()
+        first = managed_nodes.find_node(self.panel.pool(), legacy_name="first")
+        with patch.object(control_plane.reload, "reload", return_value=0) as reload, \
+                patch.object(self.panel, "_verify_live") as verify:
+            self.panel.switch("fake-binary", first, preferred=True)
+        verify.assert_called_once()
+        reload.assert_called_once()
+        self.assertEqual(self.config(), {**before, "proxies": [self.first], "proxy-groups": [{
+            "name": "出口", "type": "select", "proxies": ["first"],
+        }]})
+        self.assertEqual(self.probe_path.read_bytes(), probe)
+        self.assertEqual(self.open_panel().state["preferredId"], first.id)
+        self.assertEqual(len(self.panel.pool()), 2)
+
+    def test_failed_live_verification_reloads_and_keeps_the_previous_revision(self):
+        active = self.migrate()
+        previous = self.main_path.read_bytes()
+        first = managed_nodes.find_node(self.panel.pool(), legacy_name="first")
+        loaded = []
+
+        def reload(api, secret, path, **options):
+            loaded.append(yaml.safe_load(Path(path).read_text())["proxies"][0]["name"])
+            return 0
+
+        with patch.object(control_plane.reload, "reload", side_effect=reload), \
+                patch.object(self.panel, "_verify_live", side_effect=RuntimeError("candidate failed")):
+            with self.assertRaisesRegex(RuntimeError, "candidate failed"):
+                self.panel.switch("fake-binary", first, preferred=True)
+        self.assertEqual(loaded, ["first", "preferred"])
+        self.assertEqual(self.main_path.read_bytes(), previous)
+        self.assertEqual(self.open_panel().state["activeId"], active.id)
+        self.assertFalse(self.panel.journal.exists())
+
+    def test_failed_rule_only_publication_rolls_back_even_with_unchanged_node_state(self):
+        self.migrate()
+        previous = self.config()
+        updated = {**previous, "rules": ["DOMAIN,staged.example,DIRECT", *previous["rules"]]}
+        candidate = self.root / "staged.yaml"
+        candidate.write_text(yaml.safe_dump(updated, allow_unicode=True))
+        loaded = []
+
+        def reload(api, secret, path, **options):
+            loaded.append(yaml.safe_load(Path(path).read_text())["rules"])
+            return 0
+
+        with patch.object(control_plane.reload, "reload", side_effect=reload), \
+                patch.object(self.panel, "_verify_live", side_effect=RuntimeError("verification failed")):
+            with self.assertRaisesRegex(RuntimeError, "verification failed"):
+                self.panel._publish(candidate, None, updated, self.panel.state, live=True)
+        self.assertEqual(loaded, [updated["rules"], previous["rules"]])
+        self.assertEqual(self.config(), previous)
+
+    def test_restart_recovers_an_interruption_between_the_two_artifacts(self):
+        active = self.migrate()
+        before = (self.main_path.read_bytes(), self.probe_path.read_bytes(), self.panel.state_path.read_bytes())
+        updated = {**self.config(), "rules": ["DOMAIN,staged.example,DIRECT", "MATCH,出口"]}
+        candidate = self.root / "staged.yaml"
+        candidate.write_text(yaml.safe_dump(updated, allow_unicode=True))
+        copy = control_plane.atomic_copy
+
+        def interrupted_copy(source, destination):
+            if destination == self.probe_path:
+                raise SystemExit("interrupted before recording the probe artifact")
+            return copy(source, destination)
+
+        with patch.object(control_plane, "atomic_copy", side_effect=interrupted_copy):
+            with self.assertRaises(SystemExit):
+                self.panel._publish(candidate, candidate, updated, self.panel.state, live=False)
+        self.assertTrue(self.panel.journal.exists())
+        self.assertEqual(self.config(), updated)
+        recovered = self.open_panel()
+        self.assertFalse(recovered.journal.exists())
+        self.assertEqual((self.main_path.read_bytes(), self.probe_path.read_bytes(), self.panel.state_path.read_bytes()), before)
+        self.assertEqual(recovered.state["activeId"], active.id)
+
+    def test_missing_refresh_cache_does_not_replace_the_installed_pool(self):
+        active = self.migrate()
+        before = (self.main_path.read_bytes(), self.probe_path.read_bytes(), self.panel.state_path.read_bytes())
+        self.saved_subscription.unlink()
+        with self.assertRaisesRegex(RuntimeError, "no usable cached nodes"):
+            self.panel.activate("fake-binary")
+        self.assertEqual(self.panel.state["activeId"], active.id)
+        self.assertEqual(len(self.panel.pool()), 2)
+        self.assertEqual((self.main_path.read_bytes(), self.probe_path.read_bytes(), self.panel.state_path.read_bytes()), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

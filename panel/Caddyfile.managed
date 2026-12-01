@@ -5,11 +5,11 @@
 }
 
 (controller) {
-	@managed path /upgrade* /restart* /dns-query*
+	@managed path /upgrade* /restart* /dns-query* /configs/geo*
 	respond @managed 404
 
 	@managedConfig {
-		method PUT
+		method PUT PATCH
 		path /configs /configs/
 	}
 	respond @managedConfig 405
@@ -26,7 +26,7 @@
 		reverse_proxy 127.0.0.1:9081
 	}
 
-	@manager path /autofallback/core /autofallback/state.json /autofallback/rules /autofallback/subscriptions /autofallback/policy
+	@manager path /autofallback/core /autofallback/state.json /autofallback/rules /autofallback/subscriptions /autofallback/policy /autofallback/nodes
 	handle @manager {
 		reverse_proxy 127.0.0.1:9081
 	}

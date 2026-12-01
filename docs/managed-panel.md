@@ -1,6 +1,6 @@
 # Zashboard 托管 Mihomo
 
-从 `zashboard-autofallback` 仓库根目录使用 `compose.example.yaml`。Compose 项目名为 `mihomo-stack`，其中 `panel` 是唯一容器。Panel 管理 Mihomo、订阅刷新、评分、巡检和诊断。需要代理的流量共用一个 `出口` 自动故障切换组，组内保留多个候选节点。直连和拦截规则各自生效，AI 可用性仍参与节点评分。
+从 `zashboard-autofallback` 仓库根目录使用 `compose.example.yaml`。Compose 项目 `mihomo-stack` 由 `panel` 管理内核、订阅、分流规则、节点评分和故障切换。Panel 保留完整候选池，每次向正式 Mihomo 发布一份配置，包含当前出口节点和合并后的内联规则。
 
 | 用途 | 宿主机默认地址 |
 | --- | --- |
@@ -34,9 +34,19 @@
 
 ## 启动策略与订阅
 
-主内核的模式、日志、DNS、嗅探和 Geo 更新策略保存在数据卷的 `/data/panel/mihomo-base.yaml`。首次启动从[镜像内的默认模板](../panel/mihomo-base.yaml)复制，之后重建或升级镜像会继续使用卷里的文件。编辑模板后可重启内核或刷新配置使其生效。Panel 生成运行配置时加入部署入站参数、API 密钥、订阅节点和已启用的规则。最近通过验证的主内核和探测配置保存在 `artifacts/`，供离线启动与校验。
+### 单节点托管改造计划
 
-订阅链接保存在卷内的 `secrets/subscriptions.yaml`，可从「内核管理」的「订阅管理」添加、启用、停用和删除。「设置 → 后端 → 内核运维」中的「自动故障切换」默认开启。开启时面板锁定手动选节点，诊断页读取 Mihomo 的选路和探测结果。关闭后可手动选节点。手选节点失效时，Mihomo 仍按出口组的健康检查结果选路。开关状态保存在卷内的 `panel/settings.json`。
+1. 并行开发面板的候选节点与健康度逻辑、规则编译、GUI。面板按组管理订阅与规则来源，按明确顺序合并自定义覆盖。正式内核每次发布收到一份完整配置和一个节点。
+2. 在新栈卷内导入订阅、当前出口和本地覆盖。先校验候选配置，再发布到正式内核。发布失败时由事务恢复上一版运行配置。
+3. CI 验证规则优先级、来源故障、节点退化切换、数据迁移、真实内核加载和 GUI 操作。验证通过后只更新 `mihomo-stack` 的 `panel`，沿用现有卷、端口和地址。
+
+默认规则来自 MetaCubeX。用户可主动启用其他 HTTPS 来源。大陆白名单与海外集合重叠时走代理，域名流量按域名分类，无可识别域名的连接才按大陆 IP 白名单分类。
+
+主内核的监听、DNS 和嗅探基于数据卷的 `/data/panel/mihomo-base.yaml`。首次启动从[默认模板](../panel/mihomo-base.yaml)复制，之后重建镜像会继续使用卷内模板。模板变更在下一次配置发布时生效。已验证的主配置和 Panel 的私有探测配置保存在 `artifacts/`，供离线启动、评分和校验。
+
+「内核管理」提供订阅分组、规则集分组、本地覆盖和节点健康度。来源的新增、停用和排序先保存为草稿，点击「应用」发布。界面只返回订阅主机名，链接及凭据保存在卷内的 `panel/managed.json`。
+
+自动模式下，Panel 在当前节点连续三次健康检查失败或持续明显慢于一个可用备选时切换。手动模式下可设定偏好节点，确实失效时同样使用通过探测的备选。已恢复的节点仍在候选池中。
 
 部署按环境选择网络参数。`MIHOMO_PANEL_IPV4` 留空时由 Docker 分配容器 IP。使用 `MIHOMO_DNS_BIND` 和 `MIHOMO_DNS_PORT` 调整宿主 DNS 监听地址和端口。Panel 镜像可通过 `ZASHBOARD_IMAGE` 选择，Compose 默认从本仓库构建 `zashboard-autofallback:managed`。
 
@@ -63,7 +73,17 @@ curl --noproxy '' --proxy http://127.0.0.1:17897 -fsS -o /dev/null -w '%{http_co
 
 ## 更新规则集
 
-首次运行会将 [MetaCubeX 大陆白名单](../rules/metacubex-mainland.yaml) 写入卷内 `rules/active.yaml`。Panel 将本地规则和白名单依次写入主配置。大陆域名和纯大陆 IP 走直连，私网保持直连，其他流量走 `出口`。大陆和海外名单重叠时，海外名单优先。Mihomo 用本地 `geosite.dat` 和 `geoip.metadb` 匹配这份清单。已有部署可以保留本地规则，切换到这份预置。
+默认来源为 MetaCubeX 发布的域名和 IP 列表，Panel 将同一版本的列表编译为内联规则。匹配顺序为私网、本地覆盖、启用的自定义规则组、官方分流。大陆和海外域名集合重叠时走代理。大陆 IP 白名单匹配无可识别域名的连接，其余流量走 `出口`。
+
+规则来源支持公开 HTTPS 地址、`domain` 或 `ipcidr` 行为和 YAML、文本或 MRS 格式。本地覆盖支持 `DOMAIN`、`DOMAIN-SUFFIX`、`IP-CIDR` 和 `IP-CIDR6`，以每行一条规则配置 `DIRECT` 或 `出口`。规则下发失败时继续使用已验证的配置。
+
+```bash
+docker compose -f compose.example.yaml exec panel panelctl apply
+```
+
+### 旧版多节点内核模式
+
+设置 `PANEL_MANAGED_SINGLE_NODE=0` 的部署使用 [MetaCubeX 大陆白名单预置](../rules/metacubex-mainland.yaml)，通过本地 GeoData 匹配规则。已有部署可保留本地规则并切换到该预置。
 
 ```bash
 docker compose -f compose.example.yaml exec panel panelctl official-rules
@@ -87,7 +107,7 @@ docker compose -f compose.example.yaml exec -T panel panelctl local-rules - < lo
 
 ## 迁移旧部署
 
-备份旧部署的 `.env` 和数据卷并停止旧服务。在本仓库配置相同的 `DEV_API_SECRET`、端口和数据卷后启动 Panel。默认项目名和卷名分别为 `mihomo-stack` 和 `mihomo-stack_data`。首次启动会复用已验证的规则文件，并将旧代理组收敛为 `出口`。通过上述运维命令验收后再清理旧工作区。
+在已有 `mihomo-stack` 更新 `panel` 时沿用原数据卷、端口和 API 凭据。可用 `PANEL_MIGRATION_ACTIVE` 传入当前 `出口` 正在使用的节点名。首次启动导入已配置订阅、候选节点和支持的本地覆盖。需要人工确认的旧规则会显示在本地规则页。通过 `panelctl validate`、代理探针和面板候选列表确认迁移结果。
 
 ## 备份与恢复
 

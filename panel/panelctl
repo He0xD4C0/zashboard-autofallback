@@ -29,7 +29,7 @@ def request(path, body=None):
 def main():
     parser = argparse.ArgumentParser(description="Manage the Mihomo core in Panel")
     commands = parser.add_subparsers(dest="action", required=True)
-    for name in sorted(PUBLIC | TASKS | {"status"}):
+    for name in sorted(PUBLIC | TASKS | {"status", "apply"}):
         command = commands.add_parser(name)
         if name == "upgrade":
             command.add_argument("version", help="official release tag, e.g. v1.19.33")
@@ -55,6 +55,8 @@ def main():
             payload["rules"] = content.splitlines()
         if args.action == "refresh":
             payload["skipScore"] = args.skip_score
+        if args.action == "apply":
+            payload["revision"] = request(path).get("revision")
         job = request("/internal/tasks" if args.action in TASKS else path, payload)["job"]
         while True:
             state = request(f"{path}?job={job}")

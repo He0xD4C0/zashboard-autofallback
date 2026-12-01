@@ -1,0 +1,427 @@
+"""Compile and publish a complete configuration with one production node."""
+
+import fcntl
+import ipaddress
+import os
+import secrets
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from datetime import datetime, timezone
+from urllib.parse import quote
+
+import yaml
+
+from panel import jobs, make_probe_config, managed_nodes, managed_rules, managed_store, merge, rulesets, score, subscriptions
+from panel.runtime import API, ARTIFACTS, CACHE, CONFIG, DATA, PROBE_CONFIG, PROBE_DIR, RUNTIME, atomic_copy, controller
+from tools import reload, rules
+
+
+def outside_mainland(networks):
+    result = []
+    for address, maximum in ((ipaddress.IPv4Address, 2**32), (ipaddress.IPv6Address, 2**128)):
+        ranges = sorted((int(net.network_address), int(net.broadcast_address))
+                        for net in map(ipaddress.ip_network, networks) if isinstance(net.network_address, address))
+        end = 0
+        for first, last in ranges:
+            if end < first:
+                result.extend(map(str, ipaddress.summarize_address_range(address(end), address(first - 1))))
+            end = max(end, last + 1)
+        if end < maximum:
+            result.extend(map(str, ipaddress.summarize_address_range(address(end), address(maximum - 1))))
+    return result
+
+
+def production_config(base, node, official, groups, overrides):
+    document = deepcopy(base)
+    for key in ("proxy-providers", "sub-rules", "rule-providers"):
+        document.pop(key, None)
+    document.update(managed_rules.compile_rules(official, groups, overrides))
+    document["proxies"] = [node.proxy]
+    document["proxy-groups"] = [{"name": merge.EXIT_GROUP, "type": "select", "proxies": [node.name]}]
+    document["geo-auto-update"] = False
+    document["geox-url"] = dict.fromkeys(("geoip", "mmdb", "geosite", "asn"), "")
+    dns = document.get("dns")
+    if dns and dns.get("fallback"):
+        prior = dns.get("fallback-filter", {})
+        fallback = {"geoip": False, "ipcidr": list(prior.get("ipcidr", [])), "domain": list(prior.get("domain", []))}
+        if prior.get("geoip"):
+            if prior.get("geoip-code", "CN").upper() != "CN":
+                raise ValueError("only a mainland geoip DNS fallback is supported")
+            fallback["ipcidr"].extend(outside_mainland(official["mainland_ips"]))
+        for group in prior.get("geosite", []):
+            if group != "geolocation-!cn":
+                raise ValueError("unsupported DNS fallback geosite in the startup template")
+            fallback["domain"].extend(official["overseas_domains"])
+        dns["fallback-filter"] = fallback
+    return document
+
+
+def _node_sources(document, cache, legacy_cache, scratch, refresh):
+    result = [(managed_store.LOCAL_GROUP, merge._local_nodes())]
+    errors, staged = {}, []
+    for group in document["subscriptions"]:
+        if not group["enabled"]:
+            continue
+        for source in group["sources"]:
+            if not source["enabled"]:
+                continue
+            destination = managed_store.source_cache(cache, source)
+            old = destination
+            if not old.is_file() and source.get("legacyName"):
+                old = legacy_cache / subscriptions.cache_key({**source, "name": source["legacyName"]})
+            candidate = scratch / source["id"]
+            entry = {"name": source["id"], "url": source["url"]}
+            doc = subscriptions.download(entry, candidate, timeout=25, size_limit=16 * 1024**2) if refresh else None
+            if doc is not None:
+                staged.append((candidate, destination))
+            else:
+                doc = subscriptions.load_source(old, source["id"]) if old.is_file() else None
+                if refresh:
+                    errors[source["id"]] = "Source unavailable; using the last successful download"
+            if doc is None:
+                if not refresh:
+                    continue
+                raise RuntimeError(f"Subscription {source['name']} has no usable cached nodes")
+            proxies = [proxy for proxy in doc["proxies"] if isinstance(proxy, dict) and isinstance(proxy.get("name"), str)]
+            result.append((source["id"], proxies))
+    return [(origin, [proxy for proxy in proxies if not merge._blocked(proxy["name"])])
+            for origin, proxies in result], errors, staged
+
+
+def _rules_sources(document, cache, scratch, binary):
+    groups, errors, staged = [], {}, []
+    for group in document["rules"]:
+        if not group["enabled"]:
+            continue
+        data = {"name": group["name"], "target": group["target"], "domains": [], "ips": []}
+        for source in group["sources"]:
+            if not source["enabled"]:
+                continue
+            target = scratch / source["id"]
+            saved = managed_store.source_cache(cache, source)
+            try:
+                rulesets.get(source["url"], target, rulesets.PROVIDER_LIMIT)
+                entries = managed_rules.parse_source(target, source["behavior"], source["format"], binary)
+                staged.append((target, saved))
+            except (OSError, RuntimeError, ValueError):
+                if not saved.is_file():
+                    raise RuntimeError(f"Ruleset {source['name']} has no usable cached rules") from None
+                entries = managed_rules.parse_source(saved, source["behavior"], source["format"], binary)
+                errors[source["id"]] = "Source unavailable; using the last successful download"
+            data["domains" if source["behavior"] == "domain" else "ips"].extend(entries)
+        if data["domains"] or data["ips"]:
+            groups.append(data)
+    return groups, errors, staged
+
+
+class ManagedControl:
+    def __init__(self, subscription_pool, subscription_cache, secret):
+        self.lock = threading.RLock()
+        self.directory = DATA / "panel"
+        self.state_path = self.directory / "managed.json"
+        self.health_path = self.directory / "node-health.json"
+        self.official_path = self.directory / "official-rules.json"
+        self.journal = self.directory / ".managed-publish.json"
+        self.cache = self.directory / "source-cache"
+        self.secret = secret
+        self.subscription_pool = subscription_pool
+        self.subscription_cache = subscription_cache
+        self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._recover()
+        if self.state_path.is_file():
+            self.state = managed_store.read(self.state_path)
+        else:
+            try:
+                overrides = rulesets.editable_document().get("local-rules") or []
+            except FileNotFoundError:
+                overrides = []
+            draft = managed_store.initial_document(subscription_pool, overrides, managed_rules.validate_overrides)
+            self.state = managed_store.initial_state(draft)
+        self.health = (managed_nodes.NodeHealth.from_dict(managed_store.read(self.health_path)) if self.health_path.is_file()
+                       else managed_nodes.NodeHealth())
+
+    def _recover(self):
+        if not self.journal.is_file():
+            return False
+        journal = managed_store.read(self.journal)
+        if self.state_path.is_file() and managed_store.digest(self.state_path.read_text()) == journal["next"]:
+            self.journal.unlink()
+            return False
+        rules.atomic_text(CONFIG, journal["config"])
+        if journal["probe"] is not None:
+            rules.atomic_text(PROBE_CONFIG, journal["probe"])
+        else:
+            PROBE_CONFIG.unlink(missing_ok=True)
+        self.journal.unlink()
+        return True
+
+    def _store(self, state):
+        managed_store.write(self.state_path, state)
+        self.state = state
+
+    def pool(self):
+        return tuple(map(managed_nodes.Node.from_dict, self.state["candidates"]))
+
+    def revisions(self):
+        with self.lock:
+            return managed_store.revision_fields(self.state)
+
+    def listing(self, kind):
+        with self.lock:
+            return managed_store.listing(self.state, kind, self.cache, self.subscription_cache)
+
+    def edit(self, kind, body):
+        with self.lock:
+            managed_store.assert_revision(self.state, body)
+            draft = deepcopy(self.state["draft"])
+            if kind == "rules" and body["action"] == "local-rules":
+                draft["localRules"] = managed_rules.validate_overrides(body.get("rules"))
+            else:
+                managed_store.update_groups(draft, kind, body)
+            if draft != self.state["draft"]:
+                self._store({**self.state, "revision": self.state["revision"] + 1, "draft": draft})
+
+    def preview_entry(self, body):
+        with self.lock:
+            group = managed_store.find(self.state["draft"]["subscriptions"], body.get("groupId"), "group")
+            source = next((item for item in group["sources"] if item["id"] == body.get("id")), None)
+            if "url" in body:
+                subscriptions.checked_url(body["url"])
+                return {"name": managed_store.label(body.get("name", (source or {}).get("name"))),
+                        "url": body["url"]}, None
+            if source is None:
+                raise ValueError("source not found")
+            saved = managed_store.source_cache(self.cache, source)
+            if not saved.is_file() and source.get("legacyName"):
+                saved = self.subscription_cache / subscriptions.cache_key({**source, "name": source["legacyName"]})
+            return source, saved
+
+    def _official(self, refresh):
+        if refresh or not self.official_path.is_file():
+            try:
+                return managed_rules.fetch_official(rulesets.get), None
+            except (OSError, RuntimeError, ValueError):
+                if not self.official_path.is_file():
+                    raise RuntimeError("MetaCubeX official rules are unavailable") from None
+                return managed_store.read(self.official_path), "MetaCubeX source unavailable; using the verified rules"
+        return managed_store.read(self.official_path), None
+
+    def _prepare(self, binary, scratch, config, pool):
+        candidate = scratch / CONFIG.name
+        private = scratch / PROBE_CONFIG.name
+        rules.atomic_text(candidate, rulesets.encode(config))
+        probe = make_probe_config.build({"proxies": [node.proxy for node in pool]}, 7899, self.secret, "127.0.0.1:9190")
+        rules.atomic_text(private, rulesets.encode(probe))
+        jobs.check(candidate, CACHE, binary=binary)
+        jobs.check(private, PROBE_DIR, binary=binary)
+        return candidate, private
+
+    def _publish(self, candidate, private, configuration, state, *, live, disconnect=False):
+        state = {**state, "publishId": secrets.token_hex(16)}
+        with (RUNTIME / ".controller.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            previous = CONFIG.read_text(encoding="utf-8")
+            prior_probe = PROBE_CONFIG.read_text(encoding="utf-8") if PROBE_CONFIG.is_file() else None
+            record = {"config": previous, "probe": prior_probe, "next": managed_store.digest(managed_store.encode(state))}
+            managed_store.write(self.journal, record)
+            try:
+                if live:
+                    if reload.reload(API, self.secret, candidate, retries=1, delay=0):
+                        raise RuntimeError("Mihomo rejected the new configuration")
+                    self._verify_live(configuration)
+                atomic_copy(candidate, CONFIG)
+                if private is not None:
+                    atomic_copy(private, PROBE_CONFIG)
+                self._store(state)
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+                if self._recover() and live and reload.reload(API, self.secret, CONFIG, retries=2, delay=1):
+                    raise RuntimeError("configuration rollback requires a core restart") from None
+                raise
+            self.journal.unlink()
+        if disconnect:
+            import urllib.request
+            request = urllib.request.Request(API + "/connections", method="DELETE",
+                                             headers={"Authorization": "Bearer " + self.secret})
+            try:
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=3):
+                    pass
+            except OSError:
+                return "Node switched; existing connections could not be closed"
+        return None
+
+    def _verify_live(self, config):
+        expected = config["proxies"][0]["name"]
+        exit_group = controller("/proxies/" + quote(merge.EXIT_GROUP, safe=""), secret=self.secret)
+        if exit_group.get("all") != [expected] or exit_group.get("now") != expected:
+            raise RuntimeError("Mihomo did not activate the expected single node")
+        providers = controller("/providers/rules", secret=self.secret)["providers"]
+        expected = config["rule-providers"]
+        if providers.keys() != expected.keys() or any(
+            provider.get("ruleCount") != len(expected[name]["payload"]) or provider.get("vehicleType") != "Inline"
+            for name, provider in providers.items()
+        ):
+            raise RuntimeError("Mihomo did not load the expected inline rules")
+
+    def _scores(self, pool):
+        table = merge._score_table()
+        return {node.id: table[node.name][0] for node in pool if node.name in table}
+
+    def _probe(self, binary, pool, active_id=None):
+        with score.scoring_kernel([node.name for node in pool], self.secret,
+                                  proxies=[node.proxy for node in pool], binary=binary,
+                                  listeners_enabled=False) as (api, _):
+            now = time.time()
+
+            def measure(node):
+                try:
+                    controller_url = API if node.id == active_id else api
+                    return node, managed_nodes.probe_node(node.name, controller_url, secret=self.secret), True
+                except managed_nodes.ProbeUnavailable:
+                    return node, None, False
+
+            with ThreadPoolExecutor(max_workers=min(16, len(pool))) as workers:
+                results = list(workers.map(measure, pool))
+        return now, results
+
+    def _pick(self, binary, pool, current):
+        retained = None
+        if current is not None:
+            retained = managed_nodes.find_node(pool, current.id)
+            if retained is not None and current.revision == retained.revision:
+                return retained
+        now, results = self._probe(binary, pool)
+        scores = self._scores(pool)
+        ready = []
+        with self.lock:
+            for node, delay, observed in results:
+                self.health.observe(node, delay, now=now, probe_available=observed)
+                if observed and delay is not None:
+                    ready.append((node, delay))
+        if not ready:
+            raise RuntimeError("No candidate could pass the exit health probe; running configuration retained")
+        ready.sort(key=lambda item: (item[0] != retained, -scores.get(item[0].id, 0), item[1]))
+        return ready[0][0]
+
+    def activate(self, binary, *, revision=None, initial=False):
+        with tempfile.TemporaryDirectory(prefix=".managed-", dir=ARTIFACTS) as directory:
+            scratch = ARTIFACTS / directory
+            state = self.state
+            if initial and state["published"] is not None:
+                if not CONFIG.is_file() or not PROBE_CONFIG.is_file():
+                    raise RuntimeError("Published configuration is missing")
+                jobs.check(CONFIG, CACHE, binary=binary)
+                return
+            if revision is not None:
+                managed_store.assert_revision(state, {"revision": revision})
+            draft = state["draft"] if initial or revision is not None else state["published"]
+            official, warning = self._official(not initial)
+            tagged, errors, staged = _node_sources(draft, self.cache, self.subscription_cache, scratch, not initial)
+            pool = managed_nodes.build_pool(tagged)
+            current = managed_nodes.find_node(self.pool(), state["activeId"])
+            if initial:
+                legacy = tuple(rules.read_config(CONFIG).get("proxies") or [])
+                old = managed_nodes.build_pool([("legacy-installed", legacy)])
+                by_spec = {node.revision: node for node in pool}
+                memberships = {node.id for node in pool}
+                missing = [node for node in old if node.revision not in by_spec]
+                pool = (*pool, *missing)
+                active = managed_nodes.find_node(old, legacy_name=os.environ.get("PANEL_MIGRATION_ACTIVE"))
+                active = active or (old[0] if old else None)
+                chosen = (by_spec.get(active.revision, active) if active else None)
+                if chosen and chosen.id not in memberships and chosen not in missing:
+                    pool = (*pool, chosen)
+            else:
+                chosen = None
+            if not pool:
+                raise RuntimeError("At least one eligible node is required")
+            chosen = chosen or self._pick(binary, pool, current)
+            groups, rule_errors, staged_rules = _rules_sources(draft, self.cache, scratch, binary)
+            errors.update(rule_errors)
+            if warning:
+                errors["official"] = warning
+            config = production_config(merge.startup_config(merge.read_startup_template()), chosen, official,
+                                       groups, draft["localRules"])
+            candidate, private = self._prepare(binary, scratch, config, pool)
+            next_state = {**state, "published": draft, "candidates": [node.to_dict() for node in pool],
+                          "activeId": chosen.id, "officialRevision": official.get("revision"), "lastErrors": errors}
+            if initial or revision is not None:
+                next_state["activeRevision"] = state["revision"]
+            if initial:
+                next_state["preferredId"] = chosen.id if os.environ.get("PANEL_MIGRATION_ACTIVE") else None
+            managed_store.write(self.official_path, official)
+            for source, destination in (*staged, *staged_rules):
+                atomic_copy(source, destination)
+            with self.lock:
+                if self.state is not state:
+                    raise RuntimeError("Panel settings changed while preparing the candidate configuration")
+                self._publish(candidate, private, config, next_state, live=not initial)
+
+    def nodes(self, auto_fallback):
+        with self.lock:
+            pool = self.pool()
+            scores = self._scores(pool)
+            state = self.state
+            groups = {source["id"]: group["id"] for group in (state["published"] or state["draft"])["subscriptions"]
+                      for source in group["sources"]}
+            result = []
+            for node in pool:
+                observation = self.health.latest(node)
+                delay = observation.delay_ms if observation else None
+                unknown = observation is None or not observation.probe_available
+                result.append({"id": node.id, "name": node.name, "sourceId": node.origin,
+                               "groupId": groups.get(node.origin), "score": scores.get(node.id), "latencyMs": delay,
+                               "health": "unknown" if unknown else ("healthy" if delay is not None else "unhealthy"),
+                               "lastChecked": datetime.fromtimestamp(observation.at, timezone.utc).isoformat() if observation else None,
+                               "eligible": delay is not None})
+            return {**self.revisions(), "activeId": state["activeId"], "preferredId": state["preferredId"],
+                    "autoFallback": auto_fallback, "nodes": result}
+
+    def require_healthy(self, binary, node):
+        _, results = self._probe(binary, (node,))
+        if results[0][1] is None:
+            raise RuntimeError("The selected node did not pass the HTTP 204 health probe")
+
+    def probe_one(self, binary, node_id):
+        pool = self.pool()
+        node = managed_nodes.find_node(pool, node_id)
+        if node is None:
+            raise ValueError("node not found")
+        now, [(_, delay, observed)] = self._probe(binary, (node,), active_id=self.state["activeId"])
+        with self.lock:
+            self.health.observe(node, delay, now=now, probe_available=observed)
+            managed_store.write(self.health_path, self.health.to_dict(pool))
+        if not observed:
+            raise RuntimeError("The probe service did not return a result")
+
+    def switch(self, binary, node, *, preferred=False, disconnect=False):
+        with self.lock, tempfile.TemporaryDirectory(prefix=".switch-node-", dir=ARTIFACTS) as directory:
+            config = rules.read_config(CONFIG)
+            next_state = {**self.state, "activeId": node.id}
+            if preferred:
+                next_state["preferredId"] = node.id
+            if self.state["activeId"] == node.id:
+                self._store(next_state)
+                return
+            config["proxies"] = [node.proxy]
+            config["proxy-groups"][0]["proxies"] = [node.name]
+            path = ARTIFACTS / directory / CONFIG.name
+            rules.atomic_text(path, rulesets.encode(config))
+            jobs.check(path, CACHE, binary=binary)
+            return self._publish(path, None, config, next_state, live=True, disconnect=disconnect)
+
+    def health_check(self, binary, auto_fallback):
+        pool = self.pool()
+        if not pool:
+            return
+        now, results = self._probe(binary, pool, active_id=self.state["activeId"])
+        with self.lock:
+            for node, delay, observed in results:
+                self.health.observe(node, delay, now=now, probe_available=observed)
+            managed_store.write(self.health_path, self.health.to_dict(pool))
+            decision = self.health.choose(pool, self.state["activeId"], auto_fallback, scores=self._scores(pool), now=now)
+            if decision is not None:
+                self.switch(binary, decision.node)
+                return decision.reason

@@ -19,6 +19,16 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements-dev.txt
+      - name: Install the Mihomo test kernel
+        run: |
+          asset="$RUNNER_TEMP/mihomo.gz"
+          binary="$RUNNER_TEMP/mihomo"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$asset" https://github.com/MetaCubeX/mihomo/releases/download/v1.19.33/mihomo-linux-amd64-v1-v1.19.33.gz
+          printf '%s  %s\n' '8ec92e7b2fdc6b853ba00156bab7e4e965c8b0d843b8c4ac8ab98795f02ad524' "$asset" | sha256sum --check
+          gzip --decompress --stdout "$asset" > "$binary"
+          chmod +x "$binary"
+          printf 'MIHOMO_TEST_BIN=%s\n' "$binary" >> "$GITHUB_ENV"
       - run: python -m unittest discover -s tests
 
   frontend:
@@ -35,3 +45,5 @@ jobs:
       - run: pnpm build:no-fonts
         env:
           VITE_MANAGED_PANEL: '1'
+      - name: Test the managed Panel in Chrome
+        run: CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable)" node test/managed-panel.mjs

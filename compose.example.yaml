@@ -30,6 +30,8 @@ services:
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - DATA_DIR=/data
+      - PANEL_MANAGED_SINGLE_NODE=${PANEL_MANAGED_SINGLE_NODE:-1}
+      - PANEL_MIGRATION_ACTIVE=${PANEL_MIGRATION_ACTIVE:-}
       - SCHEMAS_DIR=/opt/stack/schemas
       - MIHOMO_CONFIG=/data/artifacts/config.yaml
       - MIHOMO_API=http://127.0.0.1:9090
@@ -52,7 +54,7 @@ services:
       - MIHOMO_SITE_HEALTH_URL=${MIHOMO_SITE_HEALTH_URL:-}
       - MIHOMO_SITE_HEALTH_STATUS=${MIHOMO_SITE_HEALTH_STATUS:-200}
       - MIHOMO_LOCAL_NODES=/data/secrets/local-nodes.yaml
-      # curated 规则层（rules/henrychiao.yaml）；SUB_RULES=0 表示丢弃订阅自带规则
+      # 仅旧版托管模式使用订阅自带规则。
       - MIHOMO_SUB_RULES=${MIHOMO_SUB_RULES:-0}
       # 评分快照供生成配置、评分和诊断导出共用
       - MIHOMO_SCORES=/data/artifacts/scores.json
