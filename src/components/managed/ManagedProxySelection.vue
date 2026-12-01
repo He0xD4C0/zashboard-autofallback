@@ -5,29 +5,106 @@
       <span>{{ readError }}</span>
       <button type="button" class="btn btn-sm" :disabled="waiting" @click="refresh">{{ t('retry') }}</button>
     </div>
-    <p v-if="actionError" class="alert alert-error" role="alert">{{ actionError }}</p>
+    <p v-if="actionError && !settingsAction" class="alert alert-error" role="alert">{{ actionError }}</p>
     <p v-if="core && core.status !== 'running'" class="text-sm" role="status">
       {{ t('managedCoreStatus') }} · {{ t('managedCoreStatus_' + core.status) }}
     </p>
     <p v-if="submitting || job || core?.busy || (!nodes && !readError)" class="text-sm" role="status">
       {{ t('managedCoreWorking') }}
     </p>
-    <ManagedNodes v-if="nodes" :state="nodes" :disabled="disabled" primary @change="changeNode" />
+    <ManagedNodes
+      v-if="nodes"
+      :state="nodes"
+      :disabled="disabled"
+      :disconnect-on-select="disconnect"
+      primary
+      @change="changeNode"
+    />
+    <PageSettings :route-name="ROUTE_NAME.proxies">
+      <div v-if="nodes" class="space-y-4">
+        <div class="space-y-2">
+          <label class="flex min-h-11 cursor-pointer items-center justify-between gap-3 font-medium">
+            <span>{{ t('managedAutoFallback') }}</span>
+            <input
+              type="checkbox"
+              switch
+              role="switch"
+              class="toggle shrink-0"
+              :checked="nodes.autoFallback"
+              :disabled="modeDisabled"
+              :aria-describedby="modeDescriptionId"
+              @change="changeMode"
+            />
+          </label>
+          <p :id="modeDescriptionId" class="text-sm opacity-80">
+            {{ t('managedAutoFallbackDescription') }}
+          </p>
+        </div>
+        <form class="space-y-2" @submit.prevent="saveInterval">
+          <label :for="intervalId" class="block text-sm font-medium">
+            {{ t('managedFallbackInterval') }}
+          </label>
+          <div class="flex flex-wrap items-center gap-2">
+            <input
+              :id="intervalId"
+              v-model.number="interval"
+              type="number"
+              class="input min-h-11 min-w-0 flex-1"
+              required
+              :min="MIN_FALLBACK_INTERVAL"
+              :max="MAX_FALLBACK_INTERVAL"
+              :disabled="policyDisabled"
+              :aria-describedby="intervalHintId"
+            />
+            <button type="submit" class="btn min-h-11" :disabled="policyDisabled || interval === savedInterval">
+              {{ t('save') }}
+            </button>
+          </div>
+          <p :id="intervalHintId" class="text-sm opacity-80">
+            {{ t('managedFallbackIntervalHint', { min: MIN_FALLBACK_INTERVAL, max: MAX_FALLBACK_INTERVAL }) }}
+          </p>
+        </form>
+        <label v-if="!nodes.autoFallback" class="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
+          <input v-model="disconnect" type="checkbox" class="checkbox checkbox-sm shrink-0" :disabled="disabled" />
+          {{ t('managedDisconnectAfterSwitch') }}
+        </label>
+        <button
+          type="button"
+          class="btn min-h-11 w-full"
+          :disabled="disabled || !nodes.nodes.length"
+          @click="changeNode({ action: 'probe' }, true)"
+        >
+          {{ t('managedSubscriptionTestNodes') }}
+        </button>
+        <p v-if="settingsAction && (submitting || job)" role="status" class="text-sm">
+          {{ t('managedCoreWorking') }}
+        </p>
+        <p v-if="settingsAction && actionError" class="alert alert-error" role="alert">{{ actionError }}</p>
+      </div>
+      <p v-else role="status" class="text-sm">{{ readError || t('managedCoreWorking') }}</p>
+    </PageSettings>
   </main>
 </template>
 
 <script setup lang="ts">
 import ManagedNodes from '@/components/managed/ManagedNodes.vue'
+import PageSettings from '@/components/sidebar/PageSettings.vue'
+import { ROUTE_NAME } from '@/constant'
 import { managedCoreUrl, managedNodesUrl } from '@/helper/managed-core'
 import { activeBackend } from '@/store/setup'
 import type { ManagedNodeChange, ManagedNodesState } from '@/types/managed-panel'
 import { useIntervalFn } from '@vueuse/core'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+
+const MIN_FALLBACK_INTERVAL = 30
+const MAX_FALLBACK_INTERVAL = 3600
+const DEFAULT_FALLBACK_INTERVAL = 300
 
 type CoreState = {
   status: 'running' | 'stopped' | 'starting' | 'stopping' | 'failed'
   busy: boolean
+  nodeSelectionBusy?: boolean
   job?: { status: 'running' | 'ok' | 'failed'; message: string }
 }
 
@@ -45,10 +122,22 @@ const waiting = ref(false)
 const submitting = ref(false)
 const readError = ref('')
 const actionError = ref('')
-const disabled = computed(() =>
+const settingsAction = ref(false)
+const disconnect = ref(false)
+const modeDescriptionId = useId()
+const intervalId = useId()
+const intervalHintId = useId()
+const savedInterval = computed(() => nodes.value?.fallbackIntervalSeconds ?? DEFAULT_FALLBACK_INTERVAL)
+const interval = ref<number | string>(savedInterval.value)
+watch(savedInterval, (value, previous) => {
+  if (interval.value === previous) interval.value = value
+})
+const policyDisabled = computed(() =>
   submitting.value || !!job.value || !!readError.value ||
-  core.value?.status !== 'running' || core.value.busy,
+  core.value?.status !== 'running',
 )
+const modeDisabled = computed(() => policyDisabled.value || (core.value?.nodeSelectionBusy ?? core.value?.busy))
+const disabled = computed(() => policyDisabled.value || !!core.value?.busy)
 let pending: AbortController | undefined
 let disposed = false
 let nextRefreshAt = 0
@@ -125,14 +214,32 @@ async function refresh() {
   }
 }
 
-async function changeNode(change: ManagedNodeChange) {
-  if (disabled.value || !nodes.value) return
+function changeMode(event: Event) {
+  const input = event.currentTarget as HTMLInputElement
+  const enabled = input.checked
+  input.checked = nodes.value?.autoFallback ?? false
+  void changeNode({ action: 'mode', enabled }, true)
+}
+
+function saveInterval() {
+  const seconds = interval.value
+  if (typeof seconds === 'number' && Number.isInteger(seconds) &&
+    seconds >= MIN_FALLBACK_INTERVAL && seconds <= MAX_FALLBACK_INTERVAL && seconds !== savedInterval.value) {
+    void changeNode({ action: 'interval', seconds }, true)
+  }
+}
+
+async function changeNode(change: ManagedNodeChange, inSettings = false) {
+  const blocked = change.action === 'mode' ? modeDisabled.value :
+    change.action === 'interval' ? policyDisabled.value : disabled.value
+  if (blocked || !nodes.value) return
   submitting.value = true
   if (waiting.value) {
     ++readSequence
     pending?.abort()
     waiting.value = false
   }
+  settingsAction.value = inSettings
   actionError.value = ''
   try {
     const result = await request<{ job: string | null }>(managedNodesUrl, {

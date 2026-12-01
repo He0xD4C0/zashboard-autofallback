@@ -9,7 +9,7 @@ import {
   updateProxyProvider,
 } from '@/assembly/proxies'
 import { useCtrlsBar } from '@/composables/use-ctrls-bar'
-import { PROXY_SORT_TYPE, PROXY_TAB_TYPE, ROUTE_NAME, SETTINGS_MENU_KEY } from '@/constant'
+import { PROXY_SORT_TYPE, PROXY_TAB_TYPE, ROUTE_NAME } from '@/constant'
 import { renderProxiesPageItems } from '@/helper/proxies'
 import { isProxyNodeSearchMode, toggleProxySearchMode } from '@/helper/proxy-search'
 import { getMinCardWidth } from '@/helper/utils'
@@ -37,28 +37,25 @@ import {
   GlobeAltIcon,
   RectangleGroupIcon,
   RectangleStackIcon,
-  WrenchScrewdriverIcon,
 } from '@heroicons/vue/24/outline'
 import { every } from 'lodash'
-import { computed, defineComponent, ref } from 'vue'
+import { computed, defineComponent, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
 import CtrlsBar from '../common/CtrlsBar.vue'
-import DialogWrapper from '../common/DialogWrapper.vue'
 import SegmentedControl from '../common/SegmentedControl.vue'
 import SelectInput from '../common/SelectInput.vue'
 import TextInput from '../common/TextInput.vue'
 import DaeEntryModal from '../proxies/DaeEntryModal.vue'
+import PageSettings from '../sidebar/PageSettings.vue'
 
 export default defineComponent({
   name: 'ProxiesCtrl',
   setup() {
     const { t } = useI18n()
-    const router = useRouter()
     const isUpgrading = ref(false)
     const isAllLatencyTesting = ref(false)
-    const settingsModel = ref(false)
     const entryManagerModel = ref(false)
+    const cardWidthId = useId()
     const { isLargeCtrlsBar } = useCtrlsBar()
     const handlerClickUpdateAllProviders = async () => {
       if (isUpgrading.value) return
@@ -176,18 +173,6 @@ export default defineComponent({
           }))}
         />
       )
-      const sort = (
-        <SelectInput
-          class={['select select-sm']}
-          modelValue={proxySortType.value}
-          onUpdate:modelValue={(value) => (proxySortType.value = value as PROXY_SORT_TYPE)}
-          options={Object.values(PROXY_SORT_TYPE).map((value) => ({
-            value,
-            label: t(value),
-          }))}
-        />
-      )
-
       const latencyTestAll = can('latencyTest') && (
         <button
           class="btn btn-circle btn-sm"
@@ -246,114 +231,108 @@ export default defineComponent({
         </div>
       )
 
-      const settingsModal = (
-        <>
-          <button
-            class="btn btn-circle btn-sm"
-            onClick={() => (settingsModel.value = true)}
-          >
-            <WrenchScrewdriverIcon class="h-4 w-4" />
-          </button>
-          <DialogWrapper
-            v-model={settingsModel.value}
-            title={t('proxySettings')}
-          >
-            <div class="flex flex-col gap-3 text-sm">
-              <div class="settings-grid">
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('sortBy')}</div>
-                  {sort}
-                </div>
-                {hasSmartGroup.value && (
-                  <div class="setting-item">
-                    <div class="setting-item-label">{t('useSmartGroupSort')}</div>
-                    <input
-                      class="toggle"
-                      type="checkbox"
-                      v-model={useSmartGroupSort.value}
-                    />
-                  </div>
-                )}
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('groupProxiesByProvider')}</div>
-                  <input
-                    type="checkbox"
-                    class="toggle"
-                    v-model={groupProxiesByProvider.value}
-                  />
-                </div>
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('unavailableProxy')}</div>
-                  <input
-                    type="checkbox"
-                    class="toggle"
-                    v-model={hideUnavailableProxies.value}
-                  />
-                </div>
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('manageHiddenGroup')}</div>
-                  <input
-                    class="toggle"
-                    type="checkbox"
-                    v-model={manageHiddenGroup.value}
-                  />
-                </div>
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('automaticDisconnection')}</div>
-                  <input
-                    class="toggle"
-                    type="checkbox"
-                    v-model={automaticDisconnection.value}
-                  />
-                </div>
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('displayFinalOutbound')}</div>
-                  <input
-                    class="toggle"
-                    type="checkbox"
-                    v-model={displayFinalOutbound.value}
-                  />
-                </div>
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('disableProxiesPageTextSelect')}</div>
-                  <input
-                    class="toggle"
-                    type="checkbox"
-                    v-model={disableProxiesPageTextSelect.value}
-                  />
-                </div>
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('minProxyCardWidth')}</div>
-                  <div class="join">
-                    <input
-                      class="input input-sm join-item w-20"
-                      type="number"
-                      v-model={minProxyCardWidth.value}
-                    />
-                    <button
-                      class="btn join-item btn-sm"
-                      onClick={handlerResetProxyCardWidth}
-                    >
-                      {t('reset')}
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <button
-                class="btn btn-block"
-                onClick={() => {
-                  settingsModel.value = false
-                  router.push({
-                    name: ROUTE_NAME.settings,
-                    query: { section: SETTINGS_MENU_KEY.proxies },
-                  })
-                }}
+      const pageSettings = (
+        <PageSettings routeName={ROUTE_NAME.exits}>
+          <div class="settings-grid">
+            <label class="setting-item">
+              <span class="setting-item-label">{t('sortBy')}</span>
+              <select
+                class="select min-h-11 w-full"
+                v-model={proxySortType.value}
               >
-                {t('moreSettings')}
-              </button>
+                {Object.values(PROXY_SORT_TYPE).map((value) => (
+                  <option
+                    key={value}
+                    value={value}
+                  >
+                    {t(value)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {hasSmartGroup.value && (
+              <label class="setting-item">
+                <span class="setting-item-label">{t('useSmartGroupSort')}</span>
+                <input
+                  class="toggle"
+                  type="checkbox"
+                  v-model={useSmartGroupSort.value}
+                />
+              </label>
+            )}
+            <label class="setting-item">
+              <span class="setting-item-label">{t('groupProxiesByProvider')}</span>
+              <input
+                type="checkbox"
+                class="toggle"
+                v-model={groupProxiesByProvider.value}
+              />
+            </label>
+            <label class="setting-item">
+              <span class="setting-item-label">{t('unavailableProxy')}</span>
+              <input
+                type="checkbox"
+                class="toggle"
+                v-model={hideUnavailableProxies.value}
+              />
+            </label>
+            <label class="setting-item">
+              <span class="setting-item-label">{t('manageHiddenGroup')}</span>
+              <input
+                class="toggle"
+                type="checkbox"
+                v-model={manageHiddenGroup.value}
+              />
+            </label>
+            <label class="setting-item">
+              <span class="setting-item-label">{t('automaticDisconnection')}</span>
+              <input
+                class="toggle"
+                type="checkbox"
+                v-model={automaticDisconnection.value}
+              />
+            </label>
+            <label class="setting-item">
+              <span class="setting-item-label">{t('displayFinalOutbound')}</span>
+              <input
+                class="toggle"
+                type="checkbox"
+                v-model={displayFinalOutbound.value}
+              />
+            </label>
+            <label class="setting-item">
+              <span class="setting-item-label">{t('disableProxiesPageTextSelect')}</span>
+              <input
+                class="toggle"
+                type="checkbox"
+                v-model={disableProxiesPageTextSelect.value}
+              />
+            </label>
+            <div class="setting-item">
+              <label
+                for={cardWidthId}
+                class="setting-item-label"
+              >
+                {t('minProxyCardWidth')}
+              </label>
+              <div class="join">
+                <input
+                  id={cardWidthId}
+                  class="input join-item min-h-11 w-20"
+                  type="number"
+                  v-model={minProxyCardWidth.value}
+                />
+                <button
+                  type="button"
+                  class="btn join-item min-h-11"
+                  onClick={handlerResetProxyCardWidth}
+                >
+                  {t('reset')}
+                </button>
+              </div>
             </div>
-          </DialogWrapper>
-        </>
+          </div>
+        </PageSettings>
       )
 
       const content = !isLargeCtrlsBar.value ? (
@@ -367,7 +346,6 @@ export default defineComponent({
           <div class="flex w-full gap-2">
             {modeSelect}
             {searchInput}
-            {settingsModal}
             {manageEntriesIcon}
             {toggleCollapseAll}
             {latencyTestAll}
@@ -379,14 +357,18 @@ export default defineComponent({
           {modeSelect}
           <div class="flex flex-1">{searchInput}</div>
           {upgradeAllIcon}
-          {settingsModal}
           {manageEntriesIcon}
           {toggleCollapseAll}
           {latencyTestAll}
         </div>
       )
 
-      return <CtrlsBar solid={foldersUiVisible.value}>{content}</CtrlsBar>
+      return (
+        <CtrlsBar solid={foldersUiVisible.value}>
+          {content}
+          {pageSettings}
+        </CtrlsBar>
+      )
     }
   },
 })

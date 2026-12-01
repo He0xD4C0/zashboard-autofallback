@@ -39,9 +39,11 @@ const diagnostics = {
 const mutations = []
 const jobPolls = []
 let autoFallback = true
+let fallbackIntervalSeconds = 300
 let activeId = 'node-a'
 let preferredId = null
 let selectJob = false
+let backgroundJob = false
 
 const json = (response, body, status = 200) => {
   response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
@@ -82,7 +84,8 @@ async function handle(request, response) {
           autoFallback,
           current: 'v1.19.33',
           previous: null,
-          busy: selectJob,
+          busy: selectJob || backgroundJob,
+          nodeSelectionBusy: selectJob,
           message: '',
         }
         if (job) {
@@ -101,6 +104,7 @@ async function handle(request, response) {
         return json(response, {
           ...revisions,
           autoFallback,
+          fallbackIntervalSeconds,
           activeId,
           preferredId,
           nodes: candidates,
@@ -122,6 +126,10 @@ async function handle(request, response) {
   assert.equal(change.revision, revision)
   if (change.action === 'mode') {
     autoFallback = change.enabled
+    return json(response, { job: null })
+  }
+  if (change.action === 'interval') {
+    fallbackIntervalSeconds = change.seconds
     return json(response, { job: null })
   }
   assert.equal(change.action, 'select')
@@ -191,16 +199,23 @@ try {
   const byText = (selector, text, root = 'document') =>
     `[...(${root})?.querySelectorAll(${JSON.stringify(selector)}) || []].find(item => item.textContent.trim() === ${JSON.stringify(text)})`
   const query = (selector) => `document.querySelector(${JSON.stringify(selector)})`
+  const within = (root, selector) => `(${root})?.querySelector(${JSON.stringify(selector)})`
   const diagnosticsHeading = byText('h1', 'Diagnostics')
   const pickerHeading = byText('h1', 'Choose proxy node')
-  const picker = query('section[aria-labelledby="managed-proxy-nodes-title"]')
-  const currentNode = `(${picker})?.querySelector('dl dd')?.textContent.trim()`
-  const desktopTools = query('aside[aria-label="Tools and settings"]')
-  const compactTools = query('button[aria-label="Tools and settings"]')
-  const settingsMenu = `(${desktopTools})?.querySelector('nav[aria-label="Settings"]')`
+  const picker = query('main')
+  const card = (name) => `[...(${picker})?.querySelectorAll('button[aria-pressed]') || []].find(
+    button => document.getElementById(button.getAttribute('aria-labelledby'))?.textContent.trim() === ${JSON.stringify(name)}
+  )`
+  const fixtureA = card('Fixture A')
+  const fixtureB = card('Fixture B')
+  const selected = (button) => `${button}?.getAttribute('aria-pressed') === 'true'`
+  const desktopSettings = query('aside[aria-label="Page settings"]')
+  const compactSettings = query('button[aria-label="Page settings"]')
+  const autoSwitch = (root = desktopSettings) => within(root, '[role="switch"]')
+  const overviewToggle = (root = desktopSettings) =>
+    within(byText('label', 'Split overview page', root), 'input[type="checkbox"]')
+  const checkInterval = within(desktopSettings, 'input[type="number"]')
   const visible = (element) => `Boolean((${element})?.getClientRects().length)`
-  const overviewSection = query('#diagnostics-overview')
-  const overviewToggle = `(${byText('label', 'Split overview page', overviewSection)})?.querySelector('input[type="checkbox"]')`
 
   await page.goto(`${origin}/#/diagnostics`)
   const setupPassword = query('input[type="password"]')
@@ -219,6 +234,14 @@ try {
     `document.querySelector('table')?.innerText.includes('Fixture A')`,
     'Diagnostics did not render the score table',
   )
+  await expect(
+    `${visible(overviewToggle())} && !(${autoSwitch()})`,
+    'Diagnostics did not show its own Overview settings in the right rail',
+  )
+  assert.equal(
+    await page.evaluate(`Boolean(${within(desktopSettings, 'nav, a[href*="/settings"]')})`),
+    false,
+  )
 
   await click(query('nav a[aria-label="Proxies"]'), 'Could not reach Proxies from the sidebar')
   await expect(
@@ -226,19 +249,19 @@ try {
     'Proxies did not show its node picker',
   )
   await expect(
-    `${visible(desktopTools)} && !${visible(compactTools)}`,
-    'Desktop Proxies did not show the right tools directory',
+    `${visible(desktopSettings)} && !${visible(compactSettings)} && ${visible(autoSwitch())} && !(${overviewToggle()})`,
+    'Desktop Proxies did not show its own right settings',
   )
   await expect(
     `(() => {
     const left = ${query('nav a[aria-label="Proxies"]')}
     const center = ${picker}
-    const right = ${desktopTools}
+    const right = ${desktopSettings}
     if (!left || !center || !right) return false
     return left.getBoundingClientRect().right <= center.getBoundingClientRect().left &&
       center.getBoundingClientRect().right <= right.getBoundingClientRect().left
   })()`,
-    'Desktop navigation, node picker, and tools were not laid out left to right',
+    'Desktop navigation, node picker, and page settings were not laid out left to right',
   )
 
   const exitLink = query('nav a[aria-label="Exits"]')
@@ -252,6 +275,10 @@ try {
   await expect(
     `location.hash === '#/exits' && Boolean(${runtimeGroup}) && !(${pickerHeading})`,
     'Exits did not show runtime groups separately from node selection',
+  )
+  await expect(
+    `${visible(within(`(${byText('span', 'Sort by', desktopSettings)})?.closest('label')`, 'select'))} && !(${autoSwitch()}) && !(${overviewToggle()})`,
+    'Exits did not replace settings from the previous page with its own controls',
   )
   await click(
     query('[role="tab"][data-value="proxyProvider"]'),
@@ -275,35 +302,107 @@ try {
 
   await page.goto(`${origin}/#/proxies`)
   await expect(
-    `location.hash === '#/proxies' && ${currentNode} === 'Fixture A'`,
-    'Direct Proxies link did not show the current node',
+    `location.hash === '#/proxies' && ${selected(fixtureA)} && (${autoSwitch()})?.checked`,
+    'Direct Proxies link did not show the current card and persisted automatic mode',
   )
-  await click(
-    `(${picker})?.querySelector('[role="switch"]')`,
-    'Could not turn off automatic failover',
+  await expect(
+    `(() => {
+      const a = ${fixtureA}; const b = ${fixtureB}
+      if (!a || !b) return false
+      const first = a.getBoundingClientRect(); const second = b.getBoundingClientRect()
+      return first.top === second.top && first.right <= second.left && second.height >= 44 &&
+        b.matches(':disabled, [aria-disabled="true"]')
+    })()`,
+    'Desktop candidates were not arranged as adjacent cards or automatic mode left manual selection enabled',
   )
+  await click(autoSwitch(), 'Could not turn off automatic failover')
   assert.notEqual(
     await waitFor(() => mutations.length === 1),
     null,
     'Turning off auto failover did not reach the Panel',
   )
   assert.deepEqual(mutations[0], { action: 'mode', enabled: false, revision })
-
-  const fixtureB = `[...(${picker})?.querySelectorAll('li') || []].find(row => row.innerText.includes('Fixture B'))`
-  await click(byText('button', 'Select node', fixtureB), 'Fixture B did not become selectable')
-  await expect(
-    `${currentNode} === 'Fixture B'`,
-    'The selection job did not update the current node',
+  const disconnect = within(
+    byText('label', 'Disconnect existing connections after switching', desktopSettings),
+    'input[type="checkbox"]',
   )
-  assert.deepEqual(mutations[1], { action: 'select', id: 'node-b', disconnect: false, revision })
-  assert.ok(jobPolls.length >= 2, 'Browser did not wait for the node selection job to finish')
+  await click(disconnect, 'Could not enable connection disconnection in the Proxies settings')
 
+  await click(fixtureB, 'Fixture B card did not become selectable')
+  await expect(
+    `${selected(fixtureB)} && !(${selected(fixtureA)})`,
+    'The selection job did not update the selected card',
+  )
+  assert.deepEqual(mutations[1], { action: 'select', id: 'node-b', disconnect: true, revision })
+  assert.ok(jobPolls.length >= 2, 'Browser did not wait for the node selection job to finish')
+  const { nodes: accessibleNodes } = await page.call('Accessibility.getFullAXTree')
+  const accessibleCard = accessibleNodes.find(
+    (node) => node.name?.value === 'Fixture B' && node.role?.value === 'button',
+  )
+  assert.equal(
+    String(accessibleCard?.properties?.find((item) => item.name === 'pressed')?.value.value),
+    'true',
+    'Selected card was missing its name, role, or pressed state in the accessibility tree',
+  )
+  await expect(
+    `getComputedStyle((${fixtureA})?.parentElement).borderColor !== getComputedStyle((${fixtureB})?.parentElement).borderColor`,
+    'The selected card did not gain a distinct visible border',
+  )
+
+  backgroundJob = true
   await page.reload()
   await expect(
-    `location.hash === '#/proxies' && ${currentNode} === 'Fixture B'`,
-    'Selected node did not persist after reload',
+    `location.hash === '#/proxies' && ${selected(fixtureB)} && (${autoSwitch()})?.checked === false`,
+    'Selected node and manual mode did not persist after reload',
   )
   assert.equal(mutations.length, 2, 'Reload should only read the saved selection')
+
+  await click(autoSwitch(), 'A background health check prevented enabling automatic failover')
+  await expect(
+    `(${autoSwitch()})?.checked && (${fixtureA})?.matches(':disabled, [aria-disabled="true"]')`,
+    'Automatic mode did not return or manual selection was still enabled',
+  )
+  assert.deepEqual(mutations[2], { action: 'mode', enabled: true, revision })
+  backgroundJob = false
+  await page.reload()
+  await expect(
+    `(${autoSwitch()})?.checked && ${selected(fixtureB)}`,
+    'Automatic mode and the current card did not persist after reload',
+  )
+  assert.equal(mutations.length, 3, 'Reload should only read the saved automatic mode')
+
+  await expect(
+    `(${checkInterval})?.value === '300'`,
+    'Right page settings did not show the fallback interval',
+  )
+  await click(checkInterval, 'Could not focus the fallback interval')
+  await page.call('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'a',
+    code: 'KeyA',
+    modifiers: 2,
+    windowsVirtualKeyCode: 65,
+  })
+  await page.call('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'a',
+    code: 'KeyA',
+    modifiers: 2,
+    windowsVirtualKeyCode: 65,
+  })
+  await page.call('Input.insertText', { text: '420' })
+  await click(byText('button', 'Save', desktopSettings), 'Could not save the fallback interval')
+  assert.notEqual(
+    await waitFor(() => mutations.length === 4),
+    null,
+    'Fallback interval did not reach the Panel',
+  )
+  assert.deepEqual(mutations[3], { action: 'interval', seconds: 420, revision })
+  await page.reload()
+  await expect(
+    `(${checkInterval})?.value === '420'`,
+    'Fallback interval did not persist after reload',
+  )
 
   // A browser profile carried over from an older dashboard saved the API at the origin root.
   const legacyBackend = {
@@ -322,7 +421,7 @@ try {
   })
   await page.reload()
   await expect(
-    `location.hash === '#/proxies' && ${currentNode} === 'Fixture B'`,
+    `location.hash === '#/proxies' && ${selected(fixtureB)}`,
     'Previously saved same-origin backend did not open the managed Proxies page',
   )
   await page.call('Page.removeScriptToEvaluateOnNewDocument', { identifier })
@@ -335,17 +434,13 @@ try {
     'Previously saved same-origin backend did not recover Diagnostics',
   )
 
-  await expect(
-    `${visible(settingsMenu)} && !(${byText('a', 'Overview settings', settingsMenu)})`,
-    'The right Settings menu still listed the moved Overview settings',
-  )
   await click(
-    byText('a', 'Mihomo management', desktopTools),
-    'Could not open managed core from the tools directory',
+    query('nav a[aria-label="Settings"]'),
+    'Global settings went missing from the left sidebar',
   )
   await expect(
-    `location.hash === '#/core' && Boolean(${byText('h1', 'Mihomo management')}) && ${visible(desktopTools)}`,
-    'The managed core route did not render within its desktop shell',
+    `location.hash.startsWith('#/settings')`,
+    'Left sidebar did not open global settings',
   )
   await page.goto(`${origin}/#/core#managed-nodes`)
   await expect(
@@ -353,26 +448,23 @@ try {
     'Nested managed core node link no longer focused the node section',
   )
 
-  await click(
-    byText('a', 'Overview settings', desktopTools),
-    'Overview was missing from the right tools directory',
-  )
+  await click(query('nav a[aria-label="Diagnostics"]'), 'Could not return to Diagnostics')
   await expect(
-    `location.hash === '#/diagnostics#diagnostics-overview' && Boolean(${overviewToggle})`,
-    'The right tools shortcut did not open the moved Overview settings',
+    `location.hash === '#/diagnostics' && Boolean(${overviewToggle()})`,
+    'The right rail did not update to the Diagnostics settings',
   )
-  const wasSplit = await page.evaluate(`(${overviewToggle}).checked`)
-  await click(overviewToggle, 'Could not edit the moved Overview setting')
-  await expect(`(${overviewToggle})?.checked === ${!wasSplit}`, 'Overview control did not update')
+  const wasSplit = await page.evaluate(`(${overviewToggle()}).checked`)
+  await click(overviewToggle(), 'Could not edit the moved Overview setting')
+  await expect(`(${overviewToggle()})?.checked === ${!wasSplit}`, 'Overview control did not update')
   await page.reload()
   await expect(
-    `(${overviewToggle})?.checked === ${!wasSplit}`,
+    `(${overviewToggle()})?.checked === ${!wasSplit}`,
     'Overview setting did not persist after reload',
   )
 
   await page.goto(`${origin}/#/settings?section=overviewSettings`)
   await expect(
-    `location.hash === '#/diagnostics#diagnostics-overview' && Boolean(${overviewToggle})`,
+    `location.hash === '#/diagnostics#diagnostics-overview' && Boolean(${overviewToggle()})`,
     'The previous Overview settings link did not reach its new location',
   )
   await page.close()
@@ -383,40 +475,54 @@ try {
   })
   await page.goto(`${origin}/#/diagnostics`)
   await expect(
-    `${visible(compactTools)} && !${visible(desktopTools)}`,
-    'Compact Diagnostics did not replace the right tools directory with its launcher',
+    `${visible(compactSettings)} && !${visible(desktopSettings)}`,
+    'Compact Diagnostics did not replace the right rail with its launcher',
   )
   await expect(
     `(() => {
     const dock = document.querySelector('nav[aria-label="Navigation"]')
     const labels = [...dock?.querySelectorAll('button') || []].map(button => button.getAttribute('aria-label') || button.textContent.trim())
     const proxies = labels.indexOf('Proxies')
-    return proxies >= 0 && labels[proxies + 1] === 'Exits' && labels.includes('Diagnostics') && labels.includes('Tools and settings')
+    return proxies >= 0 && labels[proxies + 1] === 'Exits' && labels.includes('Diagnostics') && labels.includes('Settings')
   })()`,
-    'Compact navigation did not keep Exits beside Proxies alongside Diagnostics and tools',
+    'Compact navigation did not keep Exits beside Proxies alongside Diagnostics and global settings',
   )
-  await click(compactTools, 'Could not open the compact tools directory')
-  const toolsDialog = `[...document.querySelectorAll('[role="dialog"]')].find(dialog => {
-    const title = document.getElementById(dialog.getAttribute('aria-labelledby'))
-    return dialog.contains(title) && title.textContent.trim() === 'Tools and settings'
-  })`
-  await expect(visible(toolsDialog), 'Compact tools directory did not open as a labeled dialog')
+  await click(compactSettings, 'Could not open the compact page settings')
+  const settingsDialog = query('dialog[aria-label="Page settings"][open]')
+  await expect(visible(settingsDialog), 'Compact page settings did not open as a labeled dialog')
+  await expect(
+    `(${overviewToggle(settingsDialog)})?.checked === ${!wasSplit} && !(${autoSwitch(settingsDialog)})`,
+    'Compact Diagnostics did not show the saved Overview setting in its own dialog',
+  )
+  assert.equal(
+    await page.evaluate(`Boolean(${within(settingsDialog, 'nav, a[href*="/settings"]')})`),
+    false,
+  )
   await click(
-    byText('a', 'Overview settings', toolsDialog),
-    'Compact tools did not offer Overview settings',
+    within(settingsDialog, 'button[aria-label="Close"]'),
+    'Could not close compact page settings',
+  )
+  await expect(`!${visible(settingsDialog)}`, 'Compact page settings dialog did not close')
+  await expect(
+    `document.activeElement === (${compactSettings})`,
+    'Compact settings did not restore launcher focus',
+  )
+  await click(
+    byText('nav[aria-label="Navigation"] button', 'Proxies'),
+    'Could not open compact Proxies',
   )
   await expect(
-    `location.hash === '#/diagnostics#diagnostics-overview'`,
-    'Compact Overview shortcut did not navigate to the Overview settings',
+    `location.hash === '#/proxies' && ${visible(fixtureB)}`,
+    'Compact Proxies did not show node cards',
   )
-  await expect(`!${visible(toolsDialog)}`, 'Compact tools dialog remained open after navigation')
+  await click(compactSettings, 'Could not reopen page settings for compact Proxies')
   await expect(
-    `(${overviewToggle})?.checked === ${!wasSplit}`,
-    'Compact Overview did not show the saved setting',
+    `(${autoSwitch(settingsDialog)})?.checked && !(${overviewToggle(settingsDialog)})`,
+    'Compact Proxies did not show the current automatic mode or retained Diagnostics settings',
   )
 
   console.log(
-    'Managed Panel navigation, node selection, and responsive tools browser regression passed',
+    'Managed Panel navigation, node cards, failover settings, and responsive page settings passed',
   )
 } finally {
   browser?.close()

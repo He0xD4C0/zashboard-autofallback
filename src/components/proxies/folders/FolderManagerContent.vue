@@ -75,6 +75,7 @@
 </template>
 
 <script setup lang="ts">
+import { copySorted } from '@/helper/array'
 import { isMiddleScreen } from '@/helper/utils'
 import {
   activeFolderId,
@@ -100,7 +101,7 @@ import { displayFolderName } from './folder-name'
 const editingId = ref<string | null>(null)
 const newName = ref('')
 
-const foldersSorted = computed(() => [...folders.value].sort((a, b) => a.order - b.order))
+const foldersSorted = computed(() => copySorted(folders.value, (a, b) => a.order - b.order))
 
 const onReorder = (list: Folder[]) => {
   reorderFolders(list.map((f) => f.id))

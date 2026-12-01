@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener
 
-from panel import manager, merge
+from panel import control_plane, manager, merge
 
 
 EXIT_PATH = "/proxies/" + quote(merge.EXIT_GROUP, safe="")
@@ -22,8 +22,12 @@ class PanelPolicyTests(unittest.TestCase):
         self.clean = ExitStack()
         self.addCleanup(self.clean.close)
         root = Path(self.clean.enter_context(tempfile.TemporaryDirectory()))
-        self.clean.enter_context(patch.dict(os.environ, {"MIHOMO_SECRET": "test"}))
+        self.clean.enter_context(patch.dict(os.environ, {
+            "MIHOMO_SECRET": "test", "PANEL_MANAGED_SINGLE_NODE": "0", "WATCHDOG_INTERVAL": "300",
+        }))
         self.clean.enter_context(patch.multiple(manager, DATA=root, RUNTIME=root))
+        self.clean.enter_context(patch.object(control_plane, "DATA", root))
+        self.clean.enter_context(patch.object(control_plane.rulesets, "editable_document", return_value={}))
         self.requests = []
         upstream_requests = self.requests
 
@@ -41,10 +45,11 @@ class PanelPolicyTests(unittest.TestCase):
             do_DELETE = do_selection
 
         upstream = self.start_server(Upstream)
-        self.clean.enter_context(patch.object(manager, "API", upstream))
+        self.clean.enter_context(patch.object(manager, "API", f"http://127.0.0.1:{upstream.server_port}"))
         self.core = manager.CoreManager()
         self.core.phase = "running"
-        self.panel = self.start_server(manager.Handler, self.core)
+        self.server = self.start_server(manager.Handler, self.core)
+        self.panel = f"http://127.0.0.1:{self.server.server_port}"
         self.opener = build_opener(ProxyHandler({}))
 
     def start_server(self, handler, core=None):
@@ -54,10 +59,16 @@ class PanelPolicyTests(unittest.TestCase):
         thread.start()
         self.clean.callback(thread.join)
         self.clean.callback(server.shutdown)
-        return f"http://127.0.0.1:{server.server_port}"
+        return server
 
-    def request(self, path, method="GET", body=None, auth=True, origin=None):
-        headers = {"Content-Type": "application/json"}
+    def enable_managed(self, default_interval="300"):
+        os.environ.update(PANEL_MANAGED_SINGLE_NODE="1", WATCHDOG_INTERVAL=default_interval)
+        self.core = self.server.core = manager.CoreManager()
+        self.core.phase = "running"
+        return self.core.managed.revisions()["revision"]
+
+    def request(self, path, method="GET", body=None, auth=True, origin=None, extra_headers=None):
+        headers = {"Content-Type": "application/json", **(extra_headers or {})}
         if auth:
             headers["Authorization"] = "Bearer test"
         if origin:
@@ -107,3 +118,78 @@ class PanelPolicyTests(unittest.TestCase):
             self.core.start_core("mihomo", "v1.19.33")
         self.assertEqual(self.requests, [("DELETE", EXIT_PATH, b"")])
         self.assertEqual(self.core.snapshot()["status"], "running")
+
+
+    def test_browser_can_save_policy_when_proxy_strips_public_port(self):
+        revision = self.enable_managed()
+        path = "/autofallback/nodes"
+        change = {"action": "mode", "enabled": False, "revision": revision}
+        public = "https://panel.example:8443"
+        for origin, host, site in (
+            (public, "panel.example", None),
+            (public, "panel.example", "same-site"),
+            (public, "panel.example", "cross-site"),
+            (public, "panel.example:443", "same-origin"),
+            ("https://other.example:8443", "panel.example", "same-origin"),
+            ("https://panel.example:invalid", "panel.example", "same-origin"),
+            ("null", "panel.example", "same-origin"),
+        ):
+            with self.subTest(origin=origin, host=host, site=site):
+                headers = {"Host": host, "X-Forwarded-Host": "panel.example:8443"}
+                if site:
+                    headers["Sec-Fetch-Site"] = site
+                with self.assertRaises(HTTPError) as rejected:
+                    self.request(path, "POST", change, origin=origin, extra_headers=headers)
+                self.assertEqual(rejected.exception.code, 403)
+                self.assertTrue(self.request(path)[1]["autoFallback"])
+        self.assertEqual(self.request(path, "POST", change, origin=public, extra_headers={
+            "Host": "panel.example", "Sec-Fetch-Site": "same-origin",
+        }), (200, {"job": None}))
+        self.assertFalse(self.request(path)[1]["autoFallback"])
+
+    def test_mode_and_interval_can_change_during_background_health_round(self):
+        revision = self.enable_managed(default_interval="600")
+        path = "/autofallback/nodes"
+        self.assertEqual(self.request(path)[1]["fallbackIntervalSeconds"], 600)
+        self.core.active = "busy"
+        self.core.jobs["busy"] = manager.Job("managed-probe")
+        self.assertFalse(self.request("/autofallback/core")[1]["nodeSelectionBusy"])
+        change = {"action": "mode", "enabled": False, "revision": revision}
+        self.assertEqual(self.request(path, "POST", change), (200, {"job": None}))
+
+        interval = {"action": "interval", "seconds": 120, "revision": revision}
+        with patch.object(manager.time, "monotonic", return_value=1000):
+            self.assertEqual(self.request(path, "POST", interval), (200, {"job": None}))
+        self.assertEqual(self.core.next_watchdog, 1120)
+        self.assertEqual(self.request(path)[1]["fallbackIntervalSeconds"], 120)
+        self.assertEqual(self.core.managed.health.freshness_seconds, 180)
+        restarted = manager.CoreManager()
+        self.assertEqual(restarted.node_status()["fallbackIntervalSeconds"], 120)
+        self.assertEqual(restarted.managed.health.freshness_seconds, 180)
+        self.assertFalse(restarted.snapshot()["autoFallback"])
+
+        self.core.jobs["busy"] = manager.Job("managed-select")
+        self.assertTrue(self.request("/autofallback/core")[1]["nodeSelectionBusy"])
+        with self.assertRaises(HTTPError) as rejected:
+            self.request(path, "POST", {**change, "enabled": True})
+        self.assertEqual(rejected.exception.code, 409)
+        self.assertFalse(self.request(path)[1]["autoFallback"])
+
+    def test_interval_rejects_invalid_values_and_retains_last_setting(self):
+        revision = self.enable_managed()
+        path = "/autofallback/nodes"
+        for value in (None, False, 29, 3601, "60", 60.5):
+            with self.subTest(value=value), self.assertRaises(HTTPError) as rejected:
+                self.request(path, "POST", {"action": "interval", "seconds": value, "revision": revision})
+            self.assertEqual(rejected.exception.code, 400)
+        self.assertEqual(self.request(path)[1]["fallbackIntervalSeconds"], 300)
+
+    def test_periodic_health_round_uses_saved_interval_from_start_of_round(self):
+        self.enable_managed()
+        self.core.set_fallback_interval(120)
+        self.core.next_watchdog = 1000
+        with (patch.object(manager.time, "monotonic", return_value=1000),
+              patch.object(manager.threading, "Thread") as worker):
+            self.core.tick()
+        worker.return_value.start.assert_called_once_with()
+        self.assertEqual(self.core.next_watchdog, 1120)

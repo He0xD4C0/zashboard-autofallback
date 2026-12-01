@@ -69,10 +69,14 @@ class CoreManager:
         if not isinstance(settings, dict) or type(settings.get("autoFallback")) is not bool:
             raise ValueError("Panel settings must contain an autoFallback boolean")
         self.settings = settings
+        self.watchdog_interval = max(1, int(os.environ.get("WATCHDOG_INTERVAL", managed_nodes.HEALTH_INTERVAL_SECONDS)))
         self.managed = None
         if os.environ.get("PANEL_MANAGED_SINGLE_NODE") == "1":
             from panel.control_plane import ManagedControl
-            self.managed = ManagedControl(self.subscription_pool, self.subscription_cache, self.secret)
+            if "fallbackIntervalSeconds" in settings:
+                self.watchdog_interval = managed_nodes.validate_interval(settings["fallbackIntervalSeconds"])
+            self.managed = ManagedControl(self.subscription_pool, self.subscription_cache, self.secret,
+                                          self.watchdog_interval)
         self.initial = os.environ.get("MIHOMO_INITIAL_VERSION", "v1.19.33")
         self.core = None
         self.phase = "stopped" if self.state["desired"] == "stopped" else "starting"
@@ -91,7 +95,6 @@ class CoreManager:
         self.next_refresh = float("inf")
         self.next_watchdog = float("inf")
         self.refresh_interval = max(1, int(os.environ.get("REFRESH_INTERVAL", "21600")))
-        self.watchdog_interval = max(1, int(os.environ.get("WATCHDOG_INTERVAL", "300")))
 
     def store(self, **changes):
         with self.lock:
@@ -122,7 +125,8 @@ class CoreManager:
             result = {**self.state, "status": self.phase, "message": self.message,
                       "busy": self.active is not None, "autoFallback": self.settings["autoFallback"]}
             if self.managed:
-                result.update(self.managed.revisions())
+                result.update(self.managed.revisions(), fallbackIntervalSeconds=self.watchdog_interval,
+                              nodeSelectionBusy=self.selecting_node())
             if identifier is not None:
                 job = self.jobs.get(identifier)
                 if job is None:
@@ -154,17 +158,39 @@ class CoreManager:
         if code != 204:
             raise RuntimeError(f"could not clear the fixed exit (HTTP {code})")
 
+    def selecting_node(self):
+        return self.active is not None and self.jobs[self.active].action == "managed-select"
+
+    def save_settings(self, **changes):
+        settings = {**self.settings, **changes}
+        atomic_text(self.settings_file, json.dumps(settings))
+        self.settings = settings
+
     def set_auto_fallback(self, enabled):
         with self.lock:
             if self.settings["autoFallback"] == enabled:
                 return
-            if self.managed and self.active and self.jobs[self.active].action in {"managed-select", "managed-probe", "watchdog"}:
-                raise RuntimeError("wait for the current node selection or health check")
+            if self.managed and self.selecting_node():
+                raise RuntimeError("wait for the current node selection")
             if enabled and self.phase == "running" and not self.managed:
                 self.clear_exit_pin()
-            settings = {**self.settings, "autoFallback": enabled}
-            atomic_text(self.settings_file, json.dumps(settings))
-            self.settings = settings
+            # A health round reads the mode under this same lock, after its probes complete.
+            with self.managed.lock if self.managed else nullcontext():
+                self.save_settings(autoFallback=enabled)
+
+    def set_fallback_interval(self, seconds):
+        seconds = managed_nodes.validate_interval(seconds)
+        with self.lock, self.managed.lock:
+            if self.settings.get("fallbackIntervalSeconds") == seconds:
+                return
+            self.save_settings(fallbackIntervalSeconds=seconds)
+            self.watchdog_interval = self.managed.health.interval_seconds = seconds
+            if self.phase == "running":
+                self.next_watchdog = time.monotonic() + seconds
+
+    def node_status(self):
+        with self.lock:
+            return self.managed.nodes(self.settings["autoFallback"])
 
     def manual_selection(self, path, method, body, origin):
         with self.lock:
@@ -258,6 +284,9 @@ class CoreManager:
                 enabled = managed_store.bool_field(body, "enabled", self.settings["autoFallback"])
                 self.set_auto_fallback(enabled)
                 return None
+            if body["action"] == "interval":
+                self.set_fallback_interval(body.get("seconds"))
+                return None
             if body["action"] == "select":
                 if self.settings["autoFallback"]:
                     raise RuntimeError("manual selection is locked while automatic fallback is enabled")
@@ -275,6 +304,9 @@ class CoreManager:
 
     def launch(self, identifier):
         self.active = identifier
+        job = self.jobs[identifier]
+        if self.managed and job.action in {"managed-probe", "watchdog"} and not (job.payload or {}).get("id"):
+            self.next_watchdog = time.monotonic() + self.watchdog_interval
         self.worker = threading.Thread(target=self.run_job, args=(identifier,), daemon=True)
         self.worker.start()
 
@@ -310,7 +342,7 @@ class CoreManager:
                     if subscriptions.pending_marker(self.subscription_pool).exists():
                         interval = min(interval, self.watchdog_interval)
                     self.next_refresh = time.monotonic() + interval
-                if job.action in {"watchdog", "managed-probe"} and not (job.payload or {}).get("id"):
+                if not self.managed and job.action == "watchdog" and not (job.payload or {}).get("id"):
                     self.next_watchdog = time.monotonic() + self.watchdog_interval
                 self.active = None
                 if self.pending_lifecycle is not None and not self.shutting_down.is_set():
@@ -391,7 +423,7 @@ class CoreManager:
         elif (job.payload or {}).get("id"):
             self.managed.probe_one(binary, job.payload["id"])
         else:
-            reason = self.managed.health_check(binary, self.settings["autoFallback"])
+            reason = self.managed.health_check(binary, lambda: self.settings["autoFallback"])
             if reason:
                 job.message = reason
                 LOG.info("Panel selected a new active exit (%s)", reason)
@@ -584,6 +616,29 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(401, {"error": "invalid Panel credential"})
         return False
 
+    def same_origin(self):
+        site = self.headers.get("Sec-Fetch-Site")
+        if site in {"cross-site", "same-site"}:
+            return False
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return True
+        host = self.headers.get("Host", "")
+        try:
+            source = urlsplit(origin)
+            target = urlsplit("//" + host)
+            if (source.scheme not in {"http", "https"} or not source.hostname or source.username is not None
+                    or source.path or source.query or source.fragment or target.netloc != host):
+                return False
+            if source.netloc == host:
+                return True
+            # A reverse proxy may strip the public port. Only a browser's own
+            # same-origin metadata can corroborate the original authority.
+            return (site == "same-origin" and source.hostname == target.hostname
+                    and target.port is None and source.port is not None)
+        except ValueError:
+            return False
+
     def do_GET(self):
         url = urlsplit(self.path)
         if url.path == "/healthz":
@@ -625,7 +680,7 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/autofallback/nodes":
             core = self.server.core
             if core.managed:
-                self.send_json(200, core.managed.nodes(core.settings["autoFallback"]))
+                self.send_json(200, core.node_status())
             else:
                 self.send_json(404, {"error": "managed node pool is disabled"})
         else:
@@ -646,19 +701,16 @@ class Handler(BaseHTTPRequestHandler):
             "/autofallback/core": (PUBLIC | {"apply"}) if managed else PUBLIC, "/internal/tasks": TASKS,
             "/autofallback/subscriptions": (managed_store.GROUP_ACTIONS if managed else subscriptions.MUTATIONS) | {"preview"},
             "/autofallback/rules": managed_store.GROUP_ACTIONS | {"local-rules"} if managed else None,
-            "/autofallback/nodes": {"select", "mode", "probe"} if managed else None,
+            "/autofallback/nodes": {"select", "mode", "interval", "probe"} if managed else None,
         }.get(path)
         if actions is None and not policy_request:
             self.send_json(404, {"error": "not found"})
             return
         if not self.authenticated():
             return
-        origin = self.headers.get("Origin")
-        if origin:
-            source = urlsplit(origin)
-            if source.scheme not in {"http", "https"} or source.netloc != self.headers.get("Host"):
-                self.send_json(403, {"error": "request must come from this Panel origin"})
-                return
+        if not self.same_origin():
+            self.send_json(403, {"error": "request must come from this Panel origin"})
+            return
         try:
             size = int(self.headers.get("Content-Length", 0))
             limit = {"/autofallback/subscriptions": 16384, "/autofallback/rules": 16384,

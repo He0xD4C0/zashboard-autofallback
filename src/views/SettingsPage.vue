@@ -302,7 +302,7 @@ const connectionStatus = computed<ReachabilityStatus>(() => {
 const customizationOpen = ref(false)
 const mobileSearchOpen = ref(false)
 const showSideNavigation = computed(
-  () => !isMiddleScreen.value && !isWideWorkspace.value && width.value >= 900,
+  () => !isMiddleScreen.value && width.value >= 900,
 )
 const {
   sectionKey: routeSection,

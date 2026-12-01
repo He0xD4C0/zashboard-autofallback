@@ -1,3 +1,4 @@
+import { copySorted } from '@/helper/array'
 import { latencyMapOf, smartOrderMap, type LatencyMap } from '@/assembly/proxies'
 import { NOT_CONNECTED, PROXY_SORT_TYPE } from '@/constant'
 import { isProxyGroup } from '@/helper'
@@ -85,7 +86,7 @@ const sortProxies = (proxies: string[], groupName: string | undefined, latencyMa
 }
 
 const sortBySmartOrder = (proxies: string[], orderMap: Record<string, number>) => {
-  return [...proxies].sort((a, b) => {
+  return copySorted(proxies, (a, b) => {
     const ia = orderMap[a] ?? Number.MAX_SAFE_INTEGER
     const ib = orderMap[b] ?? Number.MAX_SAFE_INTEGER
     return ia - ib

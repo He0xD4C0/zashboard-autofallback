@@ -31,11 +31,22 @@ export const fromNow = (timestamp: string | number) => {
   return dayjs(timestamp).fromNow()
 }
 
+const uptimeClock = typeof Intl.DurationFormat === 'function'
+  ? new Intl.DurationFormat('en-GB', { style: 'digital', hours: '2-digit', hoursDisplay: 'always' })
+  : undefined
+
 export const prettyUptimeHelper = (seconds: number) => {
   if (!Number.isFinite(seconds) || seconds < 0) return '-'
 
   const days = Math.floor(seconds / 86400)
-  const time = dayjs.duration(seconds % 86400, 'seconds').format('HH:mm:ss')
+  const remainder = Math.floor(seconds % 86400)
+  const time = uptimeClock
+    ? uptimeClock.format({
+        hours: Math.floor(remainder / 3600),
+        minutes: Math.floor((remainder % 3600) / 60),
+        seconds: remainder % 60,
+      })
+    : dayjs.duration(remainder, 'seconds').format('HH:mm:ss')
 
   return days > 0 ? `${days}d ${time}` : time
 }

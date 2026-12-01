@@ -1,3 +1,4 @@
+import { copyReversed } from '@/helper/array'
 import { getConnectionGeoIPInfoSync } from '@/api/connection-geoip'
 import { CONNECTIONS_TABLE_ACCESSOR_KEY, PROXY_CHAIN_DIRECTION } from '@/constant'
 import { getIPLabelFromMap } from '@/helper/source-ip'
@@ -137,7 +138,7 @@ const getVisibleChains = (connection: Connection, options: ConnectionDisplayOpti
 
   return options.proxyChainDirection === PROXY_CHAIN_DIRECTION.REVERSE
     ? chains
-    : [...chains].reverse()
+    : copyReversed(chains)
 }
 
 export const getConnectionDisplayValue = (

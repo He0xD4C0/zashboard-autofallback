@@ -2,7 +2,6 @@
   <div
     class="home-page bg-base-200 flex size-full min-w-0"
     :class="sidebarLayoutCollapsed ? 'sidebar-collapsed' : 'sidebar-expanded'"
-    :inert="toolsOpen"
   >
     <div
       v-if="!isMiddleScreen"
@@ -14,18 +13,24 @@
         :routes="primaryRoutes"
         @transitionend="syncSidebarLayoutState"
       >
-        <template v-if="!showToolsSidebar" #tools>
+        <template
+          v-if="hasPageSettings && !isWideWorkspace"
+          #tools
+        >
           <button
             type="button"
             class="btn btn-sm h-auto min-h-11 w-full gap-1.5 px-2 py-2"
             :class="isSidebarCollapsed ? 'flex-col text-xs' : 'justify-start'"
             aria-haspopup="dialog"
-            :aria-label="t('shellToolsSettings')"
-            :aria-expanded="toolsOpen"
-            @click="openTools"
+            :aria-expanded="settingsOpen"
+            :aria-controls="settingsDialogId"
+            @click="settingsOpen = true"
           >
-            <WrenchScrewdriverIcon class="size-5 shrink-0" aria-hidden="true" />
-            <span class="leading-tight wrap-anywhere">{{ t('shellToolsSettings') }}</span>
+            <AdjustmentsHorizontalIcon
+              class="size-5 shrink-0"
+              aria-hidden="true"
+            />
+            <span class="leading-tight wrap-anywhere">{{ t('shellPageSettings') }}</span>
           </button>
         </template>
       </SideBar>
@@ -54,7 +59,7 @@
             :aria-label="t('shellNavigation')"
             :style="{
               bottom: 'calc(var(--spacing) * 2 + env(safe-area-inset-bottom))',
-              '--tab-count': primaryRoutes.length + 1,
+              '--tab-count': primaryRoutes.length + Number(hasPageSettings),
               '--tab-index': tabIndex,
             }"
             ref="dockRef"
@@ -81,16 +86,21 @@
               </span>
             </button>
             <button
+              v-if="hasPageSettings"
               type="button"
               class="tab-bar-item"
-              :class="{ 'tab-bar-tools-active': isToolsRoute }"
               aria-haspopup="dialog"
-              :aria-label="t('shellToolsSettings')"
-              :aria-expanded="toolsOpen"
-              @click="openTools"
+              :aria-label="t('shellPageSettings')"
+              :title="t('shellPageSettings')"
+              :aria-expanded="settingsOpen"
+              :aria-controls="settingsDialogId"
+              @click="settingsOpen = true"
             >
-              <WrenchScrewdriverIcon class="tab-bar-icon" aria-hidden="true" />
-              <span class="tab-bar-label">{{ t('shellTools') }}</span>
+              <AdjustmentsHorizontalIcon
+                class="tab-bar-icon"
+                aria-hidden="true"
+              />
+              <span class="tab-bar-label">{{ t('shellPageSettings') }}</span>
             </button>
           </nav>
           <div
@@ -111,27 +121,64 @@
       </div>
     </RouterView>
     <aside
-      v-if="showToolsSidebar"
-      class="border-base-300/50 bg-base-200 w-60 shrink-0 overflow-y-auto overscroll-contain border-s px-2 py-4"
-      :aria-label="t('shellToolsSettings')"
+      v-if="hasPageSettings && isWideWorkspace"
+      ref="settingsAside"
+      class="border-base-300/50 bg-base-200 w-72 shrink-0 overflow-y-auto overscroll-contain border-s p-4"
+      :aria-label="t('shellPageSettings')"
+      tabindex="-1"
     >
-      <ToolsDirectory />
+      <h2 class="mb-4 font-semibold">{{ t('shellPageSettings') }}</h2>
+      <div
+        :key="route.name"
+        ref="settingsPane"
+      />
     </aside>
-    <DialogWrapper v-if="!showToolsSidebar" v-model="toolsOpen" :title="t('shellToolsSettings')">
-      <ToolsDirectory @navigate="toolsOpen = false" />
-    </DialogWrapper>
+    <dialog
+      v-else-if="hasPageSettings"
+      :id="settingsDialogId"
+      ref="settingsDialog"
+      class="page-settings-dialog rounded-box border-base-300 bg-base-100 text-base-content border shadow-xl"
+      :aria-label="t('shellPageSettings')"
+      @close="settingsOpen = false"
+      @click.self="settingsOpen = false"
+    >
+      <div class="flex max-h-[inherit] flex-col">
+        <header
+          class="border-base-300 flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2"
+        >
+          <h2 class="font-semibold">{{ t('shellPageSettings') }}</h2>
+          <button
+            type="button"
+            class="btn btn-circle btn-ghost min-h-11 min-w-11"
+            :aria-label="t('close')"
+            autofocus
+            @click="settingsOpen = false"
+          >
+            <XMarkIcon
+              class="size-5"
+              aria-hidden="true"
+            />
+          </button>
+        </header>
+        <div
+          ref="settingsPane"
+          class="min-h-0 min-w-0 overflow-y-auto overscroll-contain p-4"
+        />
+      </div>
+    </dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { isBackendAvailable } from '@/assembly/probe'
+import { panelOwnsRouting } from '@/assembly/managed-policy'
 import { startBackendSession } from '@/assembly/session'
-import DialogWrapper from '@/components/common/DialogWrapper.vue'
+import { pageSettingsTarget } from '@/components/sidebar/PageSettings.vue'
 import SideBar from '@/components/sidebar/SideBar.vue'
-import ToolsDirectory from '@/components/sidebar/ToolsDirectory.vue'
 import { dockTop } from '@/helper/padding-views'
 import { checkUIUpdate } from '@/assembly/version'
 import { pageTransitionMode, pageTransitionName } from '@/helper/page-transition'
+import { useDialogOpenState } from '@/composables/use-dialog-state'
 import { useSwipeRouter } from '@/composables/use-swipe-router'
 import { ROUTE_ICON_MAP, ROUTE_NAME } from '@/constant'
 import { renderRoutes } from '@/helper'
@@ -139,9 +186,9 @@ import { isMiddleScreen, isWideWorkspace } from '@/helper/utils'
 import { fetchProxies } from '@/assembly/proxies'
 import { isSidebarCollapsed } from '@/store/settings'
 import { activeBackend, activeUuid } from '@/store/setup'
-import { WrenchScrewdriverIcon } from '@heroicons/vue/24/outline'
+import { AdjustmentsHorizontalIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { useDocumentVisibility, useElementBounding } from '@vueuse/core'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, provide, ref, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 
@@ -150,36 +197,61 @@ const route = useRoute()
 const router = useRouter()
 const { swiperRef, pageRef, onPageBeforeLeave } = useSwipeRouter()
 const sidebarLayoutCollapsed = ref(isSidebarCollapsed.value)
-const showToolsSidebar = isWideWorkspace
-const toolsOpen = ref(false)
-const primaryRoutes = computed(() =>
-  renderRoutes.value.filter((name) => name !== ROUTE_NAME.settings && name !== ROUTE_NAME.overview),
+const primaryRoutes = renderRoutes
+const tabIndex = computed(() => primaryRoutes.value.findIndex((name) => name === route.name))
+const pageSettingsRoutes = new Set<string>([
+  ROUTE_NAME.diagnostics,
+  ROUTE_NAME.exits,
+  ROUTE_NAME.overview,
+  ROUTE_NAME.connections,
+  ROUTE_NAME.rules,
+  ROUTE_NAME.logs,
+])
+const hasPageSettings = computed(() =>
+  route.name === ROUTE_NAME.proxies
+    ? panelOwnsRouting.value
+    : typeof route.name === 'string' && pageSettingsRoutes.has(route.name),
 )
-const isToolsRoute = computed(() =>
-  route.name === ROUTE_NAME.settings || route.name === ROUTE_NAME.overview || route.name === 'managed-core',
-)
-const tabIndex = computed(() =>
-  isToolsRoute.value ? primaryRoutes.value.length : primaryRoutes.value.findIndex((name) => name === route.name),
-)
-let toolsTrigger: HTMLElement | undefined
+const settingsOpen = ref(false)
+useDialogOpenState(settingsOpen)
+const settingsDialogId = useId()
+const settingsDialog = useTemplateRef<HTMLDialogElement>('settingsDialog')
+const settingsAside = useTemplateRef<HTMLElement>('settingsAside')
+provide(pageSettingsTarget, useTemplateRef<HTMLElement>('settingsPane'))
 
-function openTools(event: MouseEvent) {
-  if (event.currentTarget instanceof HTMLElement) toolsTrigger = event.currentTarget
-  toolsOpen.value = true
-}
+watch(
+  [settingsOpen, settingsDialog],
+  ([open, dialog]) => {
+    if (!dialog || dialog.open === open) return
+    if (open) dialog.showModal()
+    else dialog.close()
+  },
+  { flush: 'post' },
+)
 
-watch(toolsOpen, async (open) => {
-  if (open) return
-  const trigger = toolsTrigger
-  toolsTrigger = undefined
-  await nextTick()
-  if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+const opensOverviewSettings = computed(
+  () => route.name === ROUTE_NAME.diagnostics && route.hash === '#diagnostics-overview',
+)
+
+watch(
+  [() => route.name, opensOverviewSettings],
+  () => {
+    settingsOpen.value = opensOverviewSettings.value && !isWideWorkspace.value
+  },
+  { immediate: true, flush: 'post' },
+)
+
+watch(
+  [opensOverviewSettings, settingsAside],
+  ([open, aside]) => {
+    if (open) aside?.focus()
+  },
+  { flush: 'post' },
+)
+
+watch(isWideWorkspace, (wide) => {
+  if (wide) settingsOpen.value = false
 })
-
-watch(showToolsSidebar, (wide) => {
-  if (wide) toolsOpen.value = false
-})
-watch(() => route.fullPath, () => { toolsOpen.value = false })
 
 const dockRef = ref<HTMLDivElement>()
 const { top: dockRefTop } = useElementBounding(dockRef)
@@ -238,6 +310,21 @@ checkUIUpdate().catch(() => {})
 </script>
 
 <style>
+.page-settings-dialog {
+  position: fixed;
+  inset-block: 0;
+  inset-inline: auto 0;
+  margin-block: auto;
+  margin-inline: auto 0.5rem;
+  inline-size: min(100% - 1rem, 25rem);
+  max-block-size: calc(100dvb - 1rem - env(safe-area-inset-bottom));
+  padding: 0;
+}
+
+.page-settings-dialog::backdrop {
+  background: oklch(0% 0 0 / 0.4);
+}
+
 .tab-bar {
   --tab-inline-padding: 0.25rem;
   display: flex;
@@ -300,8 +387,7 @@ checkUIUpdate().catch(() => {})
   transform: scale(0.92);
 }
 
-.tab-bar-item[aria-current='page'],
-.tab-bar-tools-active {
+.tab-bar-item[aria-current='page'] {
   color: var(--color-primary);
 }
 
@@ -327,8 +413,7 @@ checkUIUpdate().catch(() => {})
   white-space: nowrap;
 }
 
-.tab-bar-item[aria-current='page'] .tab-bar-label,
-.tab-bar-tools-active .tab-bar-label {
+.tab-bar-item[aria-current='page'] .tab-bar-label {
   font-weight: 600;
 }
 

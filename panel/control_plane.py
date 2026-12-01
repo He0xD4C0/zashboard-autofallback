@@ -121,7 +121,7 @@ def _rules_sources(document, cache, scratch, binary):
 
 
 class ManagedControl:
-    def __init__(self, subscription_pool, subscription_cache, secret):
+    def __init__(self, subscription_pool, subscription_cache, secret, interval_seconds=managed_nodes.HEALTH_INTERVAL_SECONDS):
         self.lock = threading.RLock()
         self.directory = DATA / "panel"
         self.state_path = self.directory / "managed.json"
@@ -143,8 +143,8 @@ class ManagedControl:
                 overrides = []
             draft = managed_store.initial_document(subscription_pool, overrides, managed_rules.validate_overrides)
             self.state = managed_store.initial_state(draft)
-        self.health = (managed_nodes.NodeHealth.from_dict(managed_store.read(self.health_path)) if self.health_path.is_file()
-                       else managed_nodes.NodeHealth())
+        saved_health = managed_store.read(self.health_path) if self.health_path.is_file() else None
+        self.health = managed_nodes.NodeHealth.from_dict(saved_health, interval_seconds)
 
     def _recover(self):
         if not self.journal.is_file():
@@ -384,7 +384,8 @@ class ManagedControl:
                                "lastChecked": datetime.fromtimestamp(observation.at, timezone.utc).isoformat() if observation else None,
                                "eligible": delay is not None})
             return {**self.revisions(), "activeId": state["activeId"], "preferredId": state["preferredId"],
-                    "autoFallback": auto_fallback, "nodes": result}
+                    "autoFallback": auto_fallback, "fallbackIntervalSeconds": self.health.interval_seconds,
+                    "nodes": result}
 
     def require_healthy(self, binary, node):
         _, results = self._probe(binary, (node,))
@@ -419,7 +420,7 @@ class ManagedControl:
             jobs.check(path, CACHE, binary=binary)
             return self._publish(path, None, config, next_state, live=True, disconnect=disconnect)
 
-    def health_check(self, binary, auto_fallback):
+    def health_check(self, binary, get_auto_fallback):
         pool = self.pool()
         if not pool:
             return
@@ -428,7 +429,8 @@ class ManagedControl:
             for node, delay, observed in results:
                 self.health.observe(node, delay, now=now, probe_available=observed)
             managed_store.write(self.health_path, self.health.to_dict(pool))
-            decision = self.health.choose(pool, self.state["activeId"], auto_fallback, scores=self._scores(pool), now=now)
+            decision = self.health.choose(pool, self.state["activeId"], get_auto_fallback(),
+                                          scores=self._scores(pool), now=now)
             if decision is not None:
                 self.switch(binary, decision.node)
                 return decision.reason

@@ -12,9 +12,6 @@ const newRule = 'DOMAIN,probe.example,出口'
 const requests = []
 let revision = 1
 let activeRevision = 1
-let autoFallback = true
-let activeId = 'node-a'
-let preferredId = null
 let rules = []
 let conflict = true
 const subscriptions = [{ id: 'initial', name: 'Initial', enabled: true, position: 0, sources: [] }]
@@ -51,7 +48,7 @@ const handleRequest = async (request, response) => {
         ...(job && { job: { id: job, status: 'ok', message: '' } }) },
       subscriptions: { groups: subscriptions },
       rules: { groups: ruleGroups, localRules: rules },
-      nodes: { autoFallback, activeId, preferredId, nodes: candidates },
+      nodes: { autoFallback: true, activeId: 'node-a', preferredId: null, nodes: candidates },
     }
     return json(response, { ...snapshots[kind], ...revisions() })
   }
@@ -85,13 +82,6 @@ const handleRequest = async (request, response) => {
     case 'apply':
       activeRevision = revision
       return json(response, { job: 'publish-fixture' }, 202)
-    case 'mode':
-      autoFallback = change.enabled
-      break
-    case 'select':
-      assert.equal(autoFallback, false)
-      activeId = preferredId = change.id
-      return json(response, { job: 'select-fixture' }, 202)
     case 'probe':
       break
     default:
@@ -164,19 +154,13 @@ try {
   await dom(`click('Apply')`)
   await expect(`body().includes('Active revision ${revision}') && !button('Apply')`, 'Apply did not update the active revision')
 
-  assert.equal(await dom(`return button('Select node', section('nodes')).disabled`), true)
-  await dom(`section('nodes').querySelector('[role="switch"]').click()`)
-  await expect('section("nodes").querySelector(\'input[type="checkbox"]:not([role])\')', 'Manual mode did not open')
-  await dom(`const nodes = section('nodes');
-    nodes.querySelector('input[type="checkbox"]:not([role])').click();
-    click('Select node', nodes.querySelectorAll('li')[1])`)
-  await expect('section("nodes").querySelector("dd").textContent === "Fixture B"', 'Active node did not update after the selection job')
-  assert.deepEqual(requests.at(-1), { kind: 'nodes', action: 'select', id: 'node-b', disconnect: true, revision })
-  await expect('!button("Test node", section("nodes").querySelectorAll("li")[1]).disabled', 'Select operation did not finish')
+  await expect(`section('nodes').querySelector('a[href="#/proxies"]')?.textContent.trim() === 'Choose proxy node'`,
+    'Core node summary did not offer the Proxies node picker')
+  assert.equal(await dom(`return Boolean(button('Select node', section('nodes')) || section('nodes').querySelector('[role="switch"]'))`), false)
+  await expect('!button("Test node", section("nodes").querySelectorAll("li")[1]).disabled', 'Apply operation did not finish')
   await dom(`click('Test node', section('nodes').querySelectorAll('li')[1])`)
   assert.notEqual(await waitFor(() => requests.at(-1)?.action === 'probe', { timeout: 8000 }), null)
   assert.deepEqual(requests.at(-1), { kind: 'nodes', action: 'probe', id: 'node-b', revision })
-  assert.equal(preferredId, 'node-b')
   console.log('Managed Panel browser smoke passed')
 } finally {
   browser?.close()

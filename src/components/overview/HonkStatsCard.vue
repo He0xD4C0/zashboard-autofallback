@@ -60,6 +60,7 @@
 </template>
 
 <script setup lang="ts">
+import { copySorted } from '@/helper/array'
 import { can } from '@/assembly/backend'
 import { honkStats, startHonkStats, stopHonkStats } from '@/assembly/overview'
 import VirtualTable from '@/components/common/VirtualTable.vue'
@@ -74,7 +75,7 @@ type HonkOutbound = HonkStats['outbounds'][number]
 const { t } = useI18n()
 
 const outbounds = computed(() =>
-  [...(honkStats.value?.outbounds ?? [])].sort((a, b) => a.name.localeCompare(b.name)),
+  copySorted(honkStats.value?.outbounds ?? [], (a, b) => a.name.localeCompare(b.name)),
 )
 
 const isVisible = computed(() => can('runtimeStats') && outbounds.value.length > 0)

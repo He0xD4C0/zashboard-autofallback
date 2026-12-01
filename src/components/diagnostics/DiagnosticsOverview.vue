@@ -1,24 +1,24 @@
 <template>
   <section
+    v-if="!splitOverviewPage"
     id="diagnostics-overview"
-    ref="overviewSection"
-    class="min-w-0 scroll-mt-4 space-y-4"
+    class="min-w-0 space-y-4"
     aria-labelledby="diagnostics-overview-title"
-    tabindex="-1"
   >
     <h2
       id="diagnostics-overview-title"
       class="text-lg font-semibold text-balance"
     >
-      {{ t('overviewSettings') }}
+      {{ t('overview') }}
     </h2>
 
-    <template v-if="!splitOverviewPage">
-      <ChartsCard class="shadow-none" />
-      <NetworkCard class="shadow-none" />
-    </template>
+    <ChartsCard class="shadow-none" />
+    <NetworkCard class="shadow-none" />
+  </section>
 
-    <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-4">
+  <PageSettings :route-name="ROUTE_NAME.diagnostics">
+    <div class="space-y-4">
+      <h3 class="text-sm font-medium">{{ t('overviewSettings') }}</h3>
       <fieldset class="rounded-box border-base-300 bg-base-100 min-w-0 border px-4 py-2">
         <legend class="px-1 text-sm font-medium">{{ t('settingsSectionCardsLayout') }}</legend>
         <label class="flex min-h-11 cursor-pointer items-center justify-between gap-3">
@@ -78,12 +78,14 @@
         </label>
       </fieldset>
     </div>
-  </section>
+  </PageSettings>
 </template>
 
 <script setup lang="ts">
 import ChartsCard from '@/components/overview/ChartsCard.vue'
 import NetworkCard from '@/components/overview/NetworkCard.vue'
+import PageSettings from '@/components/sidebar/PageSettings.vue'
+import { ROUTE_NAME } from '@/constant'
 import {
   autoConnectionCheck,
   autoIPCheck,
@@ -91,21 +93,7 @@ import {
   showStatisticsWhenSidebarCollapsed,
   splitOverviewPage,
 } from '@/store/settings'
-import { useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
 
 const { t } = useI18n()
-const route = useRoute()
-const overviewSection = useTemplateRef<HTMLElement>('overviewSection')
-
-watch(
-  [() => route.hash, overviewSection],
-  ([hash, section]) => {
-    if (hash !== '#diagnostics-overview' || !section) return
-    section.focus({ preventScroll: true })
-    section.scrollIntoView()
-  },
-  { flush: 'post' },
-)
 </script>

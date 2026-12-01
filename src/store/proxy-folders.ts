@@ -1,3 +1,4 @@
+import { copySorted } from '@/helper/array'
 import { proxyGroupList, proxyMap } from '@/assembly/proxies'
 import { useStorage } from '@/composables/use-storage'
 import { FOLDER_MODE, FOLDER_MODE_AUTO_THRESHOLD } from '@/constant'
@@ -113,7 +114,7 @@ const folderRuleMatch = (groupName: string, rules: FolderRule[]): boolean => {
 }
 
 const sortedFolders = computed(() =>
-  [...folderState.value.folders].sort((a, b) => a.order - b.order),
+  copySorted(folderState.value.folders, (a, b) => a.order - b.order),
 )
 
 export const groupMatchesFolderRule = (groupName: string, folderId: string): boolean => {

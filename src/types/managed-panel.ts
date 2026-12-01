@@ -82,6 +82,7 @@ export type ManagedNodesState = ManagedRevision & {
   activeId: string | null
   preferredId: string | null
   autoFallback: boolean
+  fallbackIntervalSeconds?: number
   nodes: ManagedNode[]
 }
 
@@ -89,3 +90,4 @@ export type ManagedNodeChange =
   | { action: 'select'; id: string; disconnect: boolean }
   | { action: 'probe'; id?: string }
   | { action: 'mode'; enabled: boolean }
+  | { action: 'interval'; seconds: number }

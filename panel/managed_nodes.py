@@ -19,10 +19,17 @@ HEALTH_URL = "http://www.gstatic.com/generate_204"
 HEALTH_EXPECTED_STATUS = 204
 HEALTH_TIMEOUT_MS = 3000
 HEALTH_INTERVAL_SECONDS = 300
+MIN_HEALTH_INTERVAL_SECONDS = 30
+MAX_HEALTH_INTERVAL_SECONDS = 3600
 FAILURE_THRESHOLD = 3
-HEALTH_FRESHNESS_SECONDS = HEALTH_INTERVAL_SECONDS * 1.5
 DEGRADATION_RATIO = 2
 DEGRADATION_MARGIN_MS = 300
+
+
+def validate_interval(seconds):
+    if type(seconds) is not int or not MIN_HEALTH_INTERVAL_SECONDS <= seconds <= MAX_HEALTH_INTERVAL_SECONDS:
+        raise ValueError(f"Health check interval must be {MIN_HEALTH_INTERVAL_SECONDS}–{MAX_HEALTH_INTERVAL_SECONDS} seconds")
+    return seconds
 
 
 def _digest(value):
@@ -171,14 +178,19 @@ class Decision:
 class NodeHealth:
     """Keep only the latest rounds for each current node revision."""
 
-    def __init__(self):
+    def __init__(self, interval_seconds=HEALTH_INTERVAL_SECONDS):
+        self.interval_seconds = interval_seconds
         self._history = {}
+
+    @property
+    def freshness_seconds(self):
+        return self.interval_seconds * 1.5
 
     def observe(self, node, delay_ms, *, now=None, probe_available=True):
         """Use the same wall-clock timestamp for all results in a probe round."""
         sample = Observation(time.time() if now is None else now, delay_ms, probe_available)
         recent = self._samples(node)
-        if recent and abs(sample.at - recent[-1].at) > HEALTH_FRESHNESS_SECONDS:
+        if recent and abs(sample.at - recent[-1].at) > self.freshness_seconds:
             recent = ()
         if recent and sample.at <= recent[-1].at:
             return
@@ -187,13 +199,18 @@ class NodeHealth:
 
     def _samples(self, node):
         revision, recent = self._history.get(node.id, (None, ()))
-        return recent if revision == node.revision else ()
+        if revision != node.revision:
+            return ()
+        for index in range(len(recent) - 1, 0, -1):
+            if recent[index].at - recent[index - 1].at > self.freshness_seconds:
+                return recent[index:]
+        return recent
 
     def latest(self, node, *, now=None):
         """Return the latest observation only if it is fresh for this revision."""
         now = time.time() if now is None else now
         recent = self._samples(node)
-        return recent[-1] if recent and 0 <= now - recent[-1].at <= HEALTH_FRESHNESS_SECONDS else None
+        return recent[-1] if recent and 0 <= now - recent[-1].at <= self.freshness_seconds else None
 
     def to_dict(self, pool=None):
         """Serialize measurements without credentials. Supplying a pool prunes old revisions."""
@@ -208,8 +225,8 @@ class NodeHealth:
         }
 
     @classmethod
-    def from_dict(cls, saved):
-        health = cls()
+    def from_dict(cls, saved, interval_seconds=HEALTH_INTERVAL_SECONDS):
+        health = cls(interval_seconds)
         if not isinstance(saved, dict):
             return health
         for key, entry in saved.items():
@@ -221,7 +238,7 @@ class NodeHealth:
                     continue
                 samples = tuple(Observation(sample["at"], sample["delayMs"], sample["probeAvailable"])
                                 for sample in records)
-                if any(not 0 < b.at - a.at <= HEALTH_FRESHNESS_SECONDS for a, b in zip(samples, samples[1:])):
+                if any(b.at <= a.at for a, b in zip(samples, samples[1:])):
                     continue
             except (KeyError, TypeError, ValueError):
                 continue

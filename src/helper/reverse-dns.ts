@@ -1,3 +1,4 @@
+import { copyReversed } from '@/helper/array'
 import { queryDNS } from '@/assembly/config'
 import { resolveClientHostname } from '@/store/settings'
 import { activeBackend } from '@/store/setup'
@@ -49,7 +50,7 @@ export function reverseName(ip: string): string | null {
   if (!address) return null
 
   if (address.kind() === 'ipv4') {
-    return `${[...(address as ipaddr.IPv4).octets].reverse().join('.')}.in-addr.arpa`
+    return `${copyReversed((address as ipaddr.IPv4).octets).join('.')}.in-addr.arpa`
   }
 
   const nibbles = address

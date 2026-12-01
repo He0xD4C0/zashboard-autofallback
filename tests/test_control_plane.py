@@ -134,6 +134,24 @@ class ControlPlaneTests(unittest.TestCase):
         self.assertEqual(self.open_panel().state["preferredId"], first.id)
         self.assertEqual(len(self.panel.pool()), 2)
 
+    def test_running_health_round_uses_the_mode_saved_while_probing(self):
+        active = self.migrate()
+        backup = next(node for node in self.panel.pool() if node.id != active.id)
+        for now in (300, 600):
+            self.panel.health.observe(active, 1200, now=now)
+            self.panel.health.observe(backup, 250, now=now)
+        enabled = False
+
+        def probe(*args, **kwargs):
+            nonlocal enabled
+            enabled = True
+            return 900, [(active, 1200, True), (backup, 250, True)]
+
+        with (patch.object(self.panel, "_probe", side_effect=probe),
+              patch.object(self.panel, "switch") as switch):
+            self.assertEqual(self.panel.health_check("fake-binary", lambda: enabled), "sustained-degradation")
+        switch.assert_called_once_with("fake-binary", backup)
+
     def test_failed_live_verification_reloads_and_keeps_the_previous_revision(self):
         active = self.migrate()
         previous = self.main_path.read_bytes()

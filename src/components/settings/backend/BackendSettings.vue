@@ -55,6 +55,7 @@
           <input
             id="managed-auto-fallback"
             type="checkbox"
+            switch
             role="switch"
             class="toggle"
             aria-describedby="managed-auto-fallback-description"
@@ -215,6 +216,7 @@ import {
   managedPolicyAvailable,
   managedPolicyLoadFailed,
   managedPolicySaving,
+  panelOwnsRouting,
   setManagedAutoFallback,
 } from '@/assembly/managed-policy'
 import { coreBrand, isCoreUpdateAvailable } from '@/assembly/version'
@@ -262,7 +264,7 @@ const hasVisibleActions = computed(() =>
   backendActions.value.some((action) => isSettingVisible(action.key)),
 )
 const showManagedPolicy = computed(
-  () => isManagedBackend(activeBackend.value) && isVisibleManagedPolicy.value,
+  () => isManagedBackend(activeBackend.value) && !panelOwnsRouting.value && isVisibleManagedPolicy.value,
 )
 const showDaeRuntime = computed(
   () =>

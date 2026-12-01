@@ -40,10 +40,7 @@
       <SettingItem :setting-key="k.autoDisconnectIdleUDP">
         <div class="setting-item-label">
           {{ $t('autoDisconnectIdleUDP') }}
-          <QuestionMarkCircleIcon
-            class="h-4 w-4 cursor-pointer"
-            @mouseenter="showTip($event, $t('autoDisconnectIdleUDPTip'))"
-          />
+          <span class="setting-item-summary text-base-content/80">{{ $t('autoDisconnectIdleUDPTip') }}</span>
         </div>
         <input
           v-model="autoDisconnectIdleUDP"
@@ -67,10 +64,7 @@
       <SettingItem :setting-key="k.IPInfoAPI">
         <div class="setting-item-label">
           {{ $t('IPInfoAPI') }}
-          <QuestionMarkCircleIcon
-            class="h-4 w-4 cursor-pointer"
-            @mouseenter="showTip($event, $t('IPInfoAPITip'))"
-          />
+          <span class="setting-item-summary text-base-content/80">{{ $t('IPInfoAPITip') }}</span>
         </div>
         <SelectInput
           v-model="IPInfoAPI"
@@ -88,10 +82,7 @@
       >
         <div class="setting-item-label">
           {{ $t('geoipCountryDatabaseURL') }}
-          <QuestionMarkCircleIcon
-            class="h-4 w-4 cursor-pointer"
-            @mouseenter="showTip($event, $t('geoipDatabaseURLTip'))"
-          />
+          <span class="setting-item-summary text-base-content/80">{{ $t('geoipDatabaseURLTip') }}</span>
         </div>
         <TextInput
           v-model="geoipCountryDatabaseURL"
@@ -105,10 +96,7 @@
       >
         <div class="setting-item-label">
           {{ $t('geoipASNDatabaseURL') }}
-          <QuestionMarkCircleIcon
-            class="h-4 w-4 cursor-pointer"
-            @mouseenter="showTip($event, $t('geoipDatabaseURLTip'))"
-          />
+          <span class="setting-item-summary text-base-content/80">{{ $t('geoipDatabaseURLTip') }}</span>
         </div>
         <TextInput
           v-model="geoipASNDatabaseURL"
@@ -162,10 +150,7 @@
       >
         <div class="setting-item-label">
           {{ $t('disablePullToRefresh') }}
-          <QuestionMarkCircleIcon
-            class="h-4 w-4 cursor-pointer"
-            @mouseenter="showTip($event, $t('disablePullToRefreshTip'))"
-          />
+          <span class="setting-item-summary text-base-content/80">{{ $t('disablePullToRefreshTip') }}</span>
         </div>
         <input
           v-model="disablePullToRefresh"
@@ -180,10 +165,7 @@
       >
         <div class="setting-item-label">
           {{ $t('displayAllFeatures') }}
-          <QuestionMarkCircleIcon
-            class="h-4 w-4 cursor-pointer"
-            @mouseenter="showTip($event, $t('displayAllFeaturesTip'))"
-          />
+          <span class="setting-item-summary text-base-content/80">{{ $t('displayAllFeaturesTip') }}</span>
         </div>
         <input
           v-model="displayAllFeatures"
@@ -210,7 +192,6 @@ import { IP_INFO_API } from '@/constant'
 import { handlerUpgradeSuccess } from '@/helper'
 import { notifyActionPending } from '@/helper/notification'
 import { notifyRequestError } from '@/helper/request-error'
-import { useTooltip } from '@/composables/use-tooltip'
 import { isMiddleScreen } from '@/helper/utils'
 import {
   autoDisconnectIdleUDP,
@@ -225,11 +206,10 @@ import {
   swipeInPages,
   swipeInTabs,
 } from '@/store/settings'
-import { ArrowUpCircleIcon, QuestionMarkCircleIcon } from '@heroicons/vue/24/outline'
+import { ArrowUpCircleIcon } from '@heroicons/vue/24/outline'
 import { twMerge } from 'tailwind-merge'
 import { computed, ref } from 'vue'
 
-const { showTip } = useTooltip()
 const k = GENERAL_ITEM_KEYS
 
 const isVisibleActions = useIsSettingVisible(k.actions)

@@ -1,7 +1,7 @@
 import { initLogs, isPaused, logLevel, logs, supportedLogLevels } from '@/assembly/logs'
 import { useCtrlsBar } from '@/composables/use-ctrls-bar'
 import { useTooltip } from '@/composables/use-tooltip'
-import { LIST_DISPLAY_STYLE, LOG_LEVEL } from '@/constant'
+import { LIST_DISPLAY_STYLE, LOG_LEVEL, ROUTE_NAME } from '@/constant'
 import { logFilter, logFilterEnabled, logFilterRegex, logTypeFilter } from '@/store/logs'
 import { logDisplayStyle, logRetentionLimit, logSearchHistory } from '@/store/settings'
 import {
@@ -10,23 +10,20 @@ import {
   LinkSlashIcon,
   PauseIcon,
   PlayIcon,
-  QuestionMarkCircleIcon,
-  WrenchScrewdriverIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
 import dayjs from 'dayjs'
 import { debounce } from 'lodash'
-import { computed, defineComponent, ref, watch } from 'vue'
+import { computed, defineComponent, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CtrlsBar from '../common/CtrlsBar.vue'
-import DialogWrapper from '../common/DialogWrapper.vue'
 import SelectInput from '../common/SelectInput.vue'
 import TextInput from '../common/TextInput.vue'
+import PageSettings from '../sidebar/PageSettings.vue'
 
 export default defineComponent({
   setup() {
     const { t } = useI18n()
-    const settingsModel = ref(false)
     const { isLargeCtrlsBar } = useCtrlsBar()
     const { showTip, updateTip } = useTooltip()
     const insertLogSearchHistory = debounce((log: string) => {
@@ -149,78 +146,58 @@ export default defineComponent({
         />
       )
 
-      const settingsModal = (
-        <>
-          <button
-            class={'btn btn-circle btn-sm'}
-            onClick={() => (settingsModel.value = true)}
-          >
-            <WrenchScrewdriverIcon class="h-4 w-4" />
-          </button>
-          <DialogWrapper
-            v-model={settingsModel.value}
-            title={t('logSettings')}
-          >
-            <div class="flex flex-col gap-3 text-sm">
-              <div class="settings-grid">
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('logStyle')}</div>
-                  <SelectInput
-                    class="select select-sm min-w-24"
-                    modelValue={logDisplayStyle.value}
-                    onUpdate:modelValue={(value) =>
-                      (logDisplayStyle.value = value as LIST_DISPLAY_STYLE)
-                    }
-                    options={Object.values(LIST_DISPLAY_STYLE).map((value) => ({
-                      value,
-                      label: t(value),
-                    }))}
-                  />
-                </div>
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('logRetentionLimit')}</div>
-                  <input
-                    class="input input-sm w-20"
-                    type="number"
-                    max="9999"
-                    v-model={logRetentionLimit.value}
-                  />
-                </div>
-                <div class="setting-item">
-                  <div class="setting-item-label shrink-0!">{t('hideLogRegex')}</div>
-                  <TextInput
-                    class="w-32 max-w-64 flex-1"
-                    v-model={logFilterRegex.value}
-                  />
-                </div>
-                <div class="setting-item">
-                  <div class="setting-item-label flex items-center gap-2">
-                    <span>{t('hideLog')}</span>
-                    <div
-                      onMouseenter={(e) =>
-                        showTip(e, t('hideLogTip'), {
-                          appendTo: 'parent',
-                        })
-                      }
-                    >
-                      <QuestionMarkCircleIcon class="h-4 w-4" />
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    class="toggle"
-                    v-model={logFilterEnabled.value}
-                  />
-                </div>
-              </div>
-            </div>
-          </DialogWrapper>
-        </>
+      const pageSettings = (
+        <PageSettings routeName={ROUTE_NAME.logs}>
+          <div class="settings-grid">
+            <label class="setting-item">
+              <span class="setting-item-label">{t('logStyle')}</span>
+              <select
+                class="select min-h-11 w-auto max-w-full"
+                v-model={logDisplayStyle.value}
+              >
+                {Object.values(LIST_DISPLAY_STYLE).map((value) => (
+                  <option
+                    key={value}
+                    value={value}
+                  >
+                    {t(value)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label class="setting-item">
+              <span class="setting-item-label">{t('logRetentionLimit')}</span>
+              <input
+                class="input min-h-11 w-20"
+                type="number"
+                max="9999"
+                v-model={logRetentionLimit.value}
+              />
+            </label>
+            <label class="setting-item">
+              <span class="setting-item-label">{t('hideLogRegex')}</span>
+              <input
+                class="input min-h-11 w-full"
+                v-model={logFilterRegex.value}
+              />
+            </label>
+            <label class="setting-item">
+              <span class="setting-item-label">
+                <span>{t('hideLog')}</span>
+                <span class="setting-item-summary">{t('hideLogTip')}</span>
+              </span>
+              <input
+                type="checkbox"
+                class="toggle"
+                v-model={logFilterEnabled.value}
+              />
+            </label>
+          </div>
+        </PageSettings>
       )
 
       const buttons = (
         <div class="flex items-center gap-2">
-          {settingsModal}
           <button
             class="btn btn-circle btn-sm"
             onClick={downloadAllLogs}
@@ -284,7 +261,12 @@ export default defineComponent({
         </div>
       )
 
-      return <CtrlsBar>{content}</CtrlsBar>
+      return (
+        <CtrlsBar>
+          {content}
+          {pageSettings}
+        </CtrlsBar>
+      )
     }
   },
 })

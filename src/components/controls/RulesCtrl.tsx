@@ -2,7 +2,7 @@ import { can } from '@/assembly/backend'
 import { panelOwnsRouting } from '@/assembly/managed-policy'
 import { fetchRules, ruleProviderList, rules, updateRuleProvider } from '@/assembly/rules'
 import { useCtrlsBar } from '@/composables/use-ctrls-bar'
-import { LIST_DISPLAY_STYLE, RULE_TAB_TYPE } from '@/constant'
+import { LIST_DISPLAY_STYLE, ROUTE_NAME, RULE_TAB_TYPE } from '@/constant'
 import { managedRulesRoute } from '@/helper/managed-core'
 import { showNotification } from '@/helper/notification'
 import { rulesFilter, rulesTabShow } from '@/store/rules'
@@ -12,21 +12,19 @@ import {
   displayNowNodeInRule,
   ruleDisplayStyle,
 } from '@/store/settings'
-import { ArrowPathIcon, WrenchScrewdriverIcon } from '@heroicons/vue/24/outline'
+import { ArrowPathIcon } from '@heroicons/vue/24/outline'
 import { computed, defineComponent, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import CtrlsBar from '../common/CtrlsBar.vue'
-import DialogWrapper from '../common/DialogWrapper.vue'
 import SegmentedControl from '../common/SegmentedControl.vue'
-import SelectInput from '../common/SelectInput.vue'
 import TextInput from '../common/TextInput.vue'
+import PageSettings from '../sidebar/PageSettings.vue'
 
 export default defineComponent({
   name: 'RulesCtrl',
   setup() {
     const { t } = useI18n()
-    const settingsModel = ref(false)
     const isUpgrading = ref(false)
     const { isLargeCtrlsBar } = useCtrlsBar()
     const hasProviders = computed(() => {
@@ -118,62 +116,51 @@ export default defineComponent({
         />
       )
 
-      const settingsModal = (
-        <>
-          <button
-            class={'btn btn-circle btn-sm'}
-            onClick={() => (settingsModel.value = true)}
-          >
-            <WrenchScrewdriverIcon class="h-4 w-4" />
-          </button>
-          <DialogWrapper
-            v-model={settingsModel.value}
-            title={t('ruleSettings')}
-          >
-            <div class="flex flex-col gap-3 text-sm">
-              <div class="settings-grid">
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('ruleStyle')}</div>
-                  <SelectInput
-                    class="select select-sm min-w-24"
-                    modelValue={ruleDisplayStyle.value}
-                    onUpdate:modelValue={(value) =>
-                      (ruleDisplayStyle.value = value as LIST_DISPLAY_STYLE)
-                    }
-                    options={Object.values(LIST_DISPLAY_STYLE).map((value) => ({
-                      value,
-                      label: t(value),
-                    }))}
-                  />
-                </div>
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('displaySelectedNode')}</div>
-                  <input
-                    class="toggle"
-                    type="checkbox"
-                    v-model={displayNowNodeInRule.value}
-                  />
-                </div>
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('displayLatencyNumber')}</div>
-                  <input
-                    class="toggle"
-                    type="checkbox"
-                    v-model={displayLatencyInRule.value}
-                  />
-                </div>
-                <div class="setting-item">
-                  <div class="setting-item-label">{t('disconnectOnRuleDisable')}</div>
-                  <input
-                    class="toggle"
-                    type="checkbox"
-                    v-model={disconnectOnRuleDisable.value}
-                  />
-                </div>
-              </div>
-            </div>
-          </DialogWrapper>
-        </>
+      const pageSettings = (
+        <PageSettings routeName={ROUTE_NAME.rules}>
+          <div class="settings-grid">
+            <label class="setting-item">
+              <span class="setting-item-label">{t('ruleStyle')}</span>
+              <select
+                class="select min-h-11 w-auto max-w-full"
+                v-model={ruleDisplayStyle.value}
+              >
+                {Object.values(LIST_DISPLAY_STYLE).map((value) => (
+                  <option
+                    key={value}
+                    value={value}
+                  >
+                    {t(value)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label class="setting-item">
+              <span class="setting-item-label">{t('displaySelectedNode')}</span>
+              <input
+                class="toggle"
+                type="checkbox"
+                v-model={displayNowNodeInRule.value}
+              />
+            </label>
+            <label class="setting-item">
+              <span class="setting-item-label">{t('displayLatencyNumber')}</span>
+              <input
+                class="toggle"
+                type="checkbox"
+                v-model={displayLatencyInRule.value}
+              />
+            </label>
+            <label class="setting-item">
+              <span class="setting-item-label">{t('disconnectOnRuleDisable')}</span>
+              <input
+                class="toggle"
+                type="checkbox"
+                v-model={disconnectOnRuleDisable.value}
+              />
+            </label>
+          </div>
+        </PageSettings>
       )
 
       const content = !isLargeCtrlsBar.value ? (
@@ -185,10 +172,7 @@ export default defineComponent({
               {upgradeAllIcon}
             </div>
           )}
-          <div class="flex w-full items-center gap-2">
-            {searchInput}
-            {settingsModal}
-          </div>
+          <div class="flex w-full items-center gap-2">{searchInput}</div>
         </div>
       ) : (
         <div class="flex flex-wrap items-center gap-2 p-2">
@@ -197,11 +181,15 @@ export default defineComponent({
           <div class="flex-1"></div>
           {manageRules}
           {upgradeAllIcon}
-          {settingsModal}
         </div>
       )
 
-      return <CtrlsBar>{content}</CtrlsBar>
+      return (
+        <CtrlsBar>
+          {content}
+          {pageSettings}
+        </CtrlsBar>
+      )
     }
   },
 })

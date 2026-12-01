@@ -48,6 +48,7 @@
 </template>
 
 <script setup lang="ts">
+import { copySorted } from '@/helper/array'
 import { ctrlsBottom } from '@/helper/padding-views'
 import { proxyGroupList } from '@/assembly/proxies'
 import {
@@ -64,7 +65,7 @@ import FolderItem from './FolderItem.vue'
 import { displayFolderName } from './folder-name'
 import { isMiddleScreen } from '@/helper/utils.ts'
 
-const foldersSorted = computed(() => [...folders.value].sort((a, b) => a.order - b.order))
+const foldersSorted = computed(() => copySorted(folders.value, (a, b) => a.order - b.order))
 const totalCount = computed(() => proxyGroupList.value.length)
 
 const topBarRef = ref<HTMLElement | null>(null)

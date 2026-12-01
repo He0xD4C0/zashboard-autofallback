@@ -106,6 +106,24 @@ class HealthTests(unittest.TestCase):
         self.health.observe(self.first, 120, now=1200)
         self.assertIsNone(self.choose(now=1200))
 
+    def test_health_history_follows_the_configured_probe_interval(self):
+        self.health = nodes.NodeHealth(interval_seconds=600)
+        for now in (600, 1200, 1800):
+            self.health.observe(self.active, None, now=now)
+            self.health.observe(self.first, 120, now=now)
+        self.assertEqual(self.choose(now=1800), nodes.Decision(self.first, "hard-failure"))
+
+        self.health.interval_seconds = 30
+        restored = nodes.NodeHealth.from_dict(self.health.to_dict(), interval_seconds=30)
+        for history in (self.health, restored):
+            self.health = history
+            self.health.observe(self.active, None, now=1830)
+            self.health.observe(self.first, 120, now=1830)
+            self.assertIsNone(self.choose(now=1830))
+            self.health.observe(self.active, None, now=1860)
+            self.health.observe(self.first, 120, now=1860)
+            self.assertEqual(self.choose(now=1860), nodes.Decision(self.first, "hard-failure"))
+
     def test_stale_or_replaced_alternatives_cannot_be_selected(self):
         for now in (300, 600, 900):
             self.health.observe(self.active, None, now=now)

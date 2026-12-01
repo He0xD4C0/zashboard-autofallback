@@ -139,6 +139,7 @@
 </template>
 
 <script setup lang="ts">
+import { copySorted } from '@/helper/array'
 import type {
   ManagedPreview,
   ManagedSource,
@@ -162,9 +163,9 @@ const props = defineProps<{
 const emit = defineEmits<{ preview: [request: ManagedPreview] }>()
 const { t } = useI18n()
 const isRules = computed(() => props.kind === 'rules')
-const orderedGroups = computed(() => [...props.groups].sort((a, b) => a.position - b.position).map((group) => ({
+const orderedGroups = computed(() => copySorted(props.groups, (a, b) => a.position - b.position).map((group) => ({
   ...group,
-  sources: [...group.sources].sort((a, b) => a.position - b.position),
+  sources: copySorted(group.sources, (a, b) => a.position - b.position),
 })))
 const groupDraft = ref<{ id?: string; name: string; enabled: boolean; target: RuleTarget } | null>(null)
 const groupName = ref<HTMLInputElement>()

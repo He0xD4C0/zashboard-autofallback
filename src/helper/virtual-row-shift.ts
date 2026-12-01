@@ -155,9 +155,17 @@ export const createVirtualRowShift = (
       if (!state) return Promise.resolve()
 
       state.finished = true
-      state.settled ??= new Promise<void>((resolve) => {
-        state.resolve = resolve
-      })
+      if (!state.settled) {
+        if (typeof Promise.withResolvers === 'function') {
+          const { promise, resolve } = Promise.withResolvers<void>()
+          state.settled = promise
+          state.resolve = resolve
+        } else {
+          state.settled = new Promise<void>((resolve) => {
+            state.resolve = resolve
+          })
+        }
+      }
 
       if ([...shifts.values()].every((item) => item.finished)) {
         releaseAll()
