@@ -27,9 +27,6 @@
       </div>
     </div>
 
-    <div class="flex flex-col items-center">
-      <slot></slot>
-    </div>
   </div>
 </template>
 

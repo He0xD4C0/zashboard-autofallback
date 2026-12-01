@@ -4,8 +4,6 @@ import './store/conn-history'
 import { computed, onMounted, ref, type Ref, watch } from 'vue'
 import { RouterView } from 'vue-router'
 import BackendConnectionError from './components/common/BackendConnectionError.vue'
-import BackendSwitchToast from './components/common/BackendSwitchToast.vue'
-import BackendManager from './components/settings/backend/BackendManager.vue'
 import DaeConfigModal from './components/settings/backend/DaeConfigModal.vue'
 import UpdateConfigModal from './components/settings/backend/UpdateConfigModal.vue'
 import UpgradeCoreModal from './components/settings/backend/UpgradeCoreModal.vue'
@@ -28,10 +26,7 @@ import {
 } from './helper/auto-import-settings'
 import { backgroundImage } from './helper/indexeddb'
 import { initNotification } from './helper/notification'
-import { getBackendFromUrl } from './helper/utils'
 import { emoji, font, theme } from './store/settings'
-import { backendList, setActiveBackend } from './store/setup'
-import type { Backend } from './types'
 
 const app = ref<HTMLElement>()
 const toast = ref<HTMLElement>()
@@ -76,33 +71,6 @@ watch(
   },
 )
 
-const isSameBackend = (b1: Omit<Backend, 'uuid' | 'type'>, b2: Omit<Backend, 'uuid' | 'type'>) => {
-  return (
-    b1.host === b2.host &&
-    b1.port === b2.port &&
-    b1.password === b2.password &&
-    b1.protocol === b2.protocol &&
-    b1.secondaryPath === b2.secondaryPath &&
-    b1.disableUpgradeCore === b2.disableUpgradeCore &&
-    b1.disableTunMode === b2.disableTunMode
-  )
-}
-
-const autoSwitchToURLBackendIfExists = () => {
-  const backend = getBackendFromUrl()
-
-  if (backend) {
-    for (const b of backendList.value) {
-      if (isSameBackend(b, backend)) {
-        setActiveBackend(b.uuid)
-        return
-      }
-    }
-  }
-}
-
-autoSwitchToURLBackendIfExists()
-
 onMounted(async () => {
   if (autoImportSettings.value) {
     await importSettingsFromUrl()
@@ -137,9 +105,7 @@ useKeyboard()
       class="status-bar-tint"
     />
     <RouterView />
-    <BackendSwitchToast />
     <BackendConnectionError />
-    <BackendManager />
     <UpgradeCoreModal v-model="showUpgradeCoreModal" />
     <UpdateConfigModal v-model="showUpdateConfigModal" />
     <DaeConfigModal v-model="showDaeConfigModal" />

@@ -9,7 +9,7 @@ import { initLogs, stopLogs } from './logs'
 import { initSatistic, stopSatistic } from './overview'
 import { fetchProxies } from './proxies'
 import { fetchRules } from './rules'
-import { probeActiveBackend } from './version'
+import { backendProbe, probeActiveBackend } from './version'
 
 const EVENT_DEBOUNCE = 400
 
@@ -51,12 +51,14 @@ export const startBackendSession = async () => {
   stopEvents()
   driver().reset?.()
 
-  if (!activeBackend.value) {
+  const backend = activeBackend.value
+  if (!backend) {
     probeActiveBackend()
     return
   }
 
   await probeActiveBackend().catch(() => {})
+  if (activeBackend.value !== backend || backendProbe.value?.status !== 'connected') return
 
   fetchConfigs()
   fetchProxies()
@@ -66,7 +68,7 @@ export const startBackendSession = async () => {
   initSatistic()
   initEvents()
 
-  if (activeBackend.value.type === 'dae') {
+  if (backend.type === 'dae') {
     fetchDaeRuntime().catch(() => {})
   }
 }

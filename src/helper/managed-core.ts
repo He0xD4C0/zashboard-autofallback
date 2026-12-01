@@ -3,18 +3,24 @@ import { getUrlFromBackend } from '@/helper/utils'
 import type { Backend } from '@/types'
 import type { LocationQuery, RouteLocationRaw } from 'vue-router'
 
-export const isManagedPanel = import.meta.env.VITE_MANAGED_PANEL === '1'
-
 export const managedCoreUrl = new URL('./autofallback/core', window.location.href)
 export const managedNodesUrl = new URL('./autofallback/nodes', window.location.href)
-export const managedNodesSectionId = 'managed-nodes'
-export const managedRulesSectionId = 'managed-rules'
-export const managedNodesRoute = { name: 'managed-core', hash: `#${managedNodesSectionId}` }
-export const managedRulesRoute = { name: 'managed-core', hash: `#${managedRulesSectionId}` }
 
 const controllerUrl = new URL('./mihomo-api/', window.location.href)
 const panelPath = new URL('../', controllerUrl).pathname
 export const managedControllerPath = controllerUrl.pathname.slice(0, -1)
+
+export function getLocalMihomoBackend(password: string): Omit<Backend, 'uuid'> {
+  return {
+    type: 'clash',
+    protocol: controllerUrl.protocol === 'https:' ? 'https' : 'http',
+    host: controllerUrl.hostname,
+    port: controllerUrl.port || (controllerUrl.protocol === 'https:' ? '443' : '80'),
+    secondaryPath: managedControllerPath,
+    password,
+    label: '',
+  }
+}
 
 const withTrailingSlash = (path: string) => path.replace(/\/?$/, '/')
 
@@ -28,7 +34,7 @@ const backendUrl = (backend?: Omit<Backend, 'uuid'>) => {
 }
 
 export function normalizeManagedBackend<T extends Omit<Backend, 'uuid'>>(backend: T): T {
-  const url = isManagedPanel ? backendUrl(backend) : undefined
+  const url = backendUrl(backend)
   if (url?.origin !== controllerUrl.origin || withTrailingSlash(url.pathname) !== panelPath) {
     return backend
   }
@@ -43,18 +49,18 @@ export const isSameOriginMihomoBackend = (backend?: Backend) => {
   )
 }
 
-export const isManagedBackend = (backend?: Backend) =>
-  isManagedPanel && isSameOriginMihomoBackend(backend)
+export const isManagedBackend = isSameOriginMihomoBackend
 
 export function setupDestination(
-  backend: Backend | undefined,
   query: LocationQuery,
 ): RouteLocationRaw {
-  if (query.returnTo === ROUTE_NAME.diagnostics) {
+  if (typeof query.returnTo === 'string' && query.returnTo !== ROUTE_NAME.setup &&
+    (query.returnTo === 'managed-core' || Object.values(ROUTE_NAME).some((name) => name === query.returnTo))) {
     return {
-      name: ROUTE_NAME.diagnostics,
-      hash: query.returnHash === '#diagnostics-overview' ? query.returnHash : undefined,
+      name: query.returnTo,
+      hash: typeof query.returnHash === 'string' && query.returnHash.startsWith('#') ? query.returnHash : undefined,
+      query: typeof query.returnSetting === 'string' ? { setting: query.returnSetting } : undefined,
     }
   }
-  return { name: isManagedBackend(backend) ? ROUTE_NAME.proxies : ROUTE_NAME.exits }
+  return { name: ROUTE_NAME.diagnostics }
 }

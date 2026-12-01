@@ -3,7 +3,6 @@ import { panelOwnsRouting } from '@/assembly/managed-policy'
 import { fetchRules, ruleProviderList, rules, updateRuleProvider } from '@/assembly/rules'
 import { useCtrlsBar } from '@/composables/use-ctrls-bar'
 import { LIST_DISPLAY_STYLE, ROUTE_NAME, RULE_TAB_TYPE } from '@/constant'
-import { managedRulesRoute } from '@/helper/managed-core'
 import { showNotification } from '@/helper/notification'
 import { rulesFilter, rulesTabShow } from '@/store/rules'
 import {
@@ -101,7 +100,7 @@ export default defineComponent({
       const manageRules = panelOwnsRouting.value && (
         <RouterLink
           class="btn min-h-11"
-          to={managedRulesRoute}
+          to={{ name: ROUTE_NAME.rulesManagement }}
         >
           {t('managedManageRules')}
         </RouterLink>

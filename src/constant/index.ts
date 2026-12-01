@@ -5,6 +5,10 @@ import {
   CubeTransparentIcon,
   DocumentTextIcon,
   GlobeAltIcon,
+  InboxArrowDownIcon,
+  ListBulletIcon,
+  ServerStackIcon,
+  SignalIcon,
   Squares2X2Icon,
   SwatchIcon,
 } from '@heroicons/vue/24/outline'
@@ -253,6 +257,12 @@ export enum ROUTE_NAME {
   rules = 'rules',
   settings = 'settings',
   diagnostics = 'diagnostics',
+  subscriptions = 'subscriptions',
+  rulesManagement = 'rulesManagement',
+  managedCore = 'managed-core',
+  networkSettings = 'networkSettings',
+  exitPreferences = 'exitPreferences',
+  connectionPreferences = 'connectionPreferences',
   setup = 'setup',
 }
 
@@ -265,6 +275,12 @@ export const ROUTE_ICON_MAP = {
   [ROUTE_NAME.logs]: DocumentTextIcon,
   [ROUTE_NAME.settings]: Cog6ToothIcon,
   [ROUTE_NAME.diagnostics]: CubeTransparentIcon,
+  [ROUTE_NAME.subscriptions]: InboxArrowDownIcon,
+  [ROUTE_NAME.rulesManagement]: ListBulletIcon,
+  [ROUTE_NAME.managedCore]: ServerStackIcon,
+  [ROUTE_NAME.networkSettings]: SignalIcon,
+  [ROUTE_NAME.exitPreferences]: Cog6ToothIcon,
+  [ROUTE_NAME.connectionPreferences]: Cog6ToothIcon,
   [ROUTE_NAME.setup]: CubeTransparentIcon,
 }
 

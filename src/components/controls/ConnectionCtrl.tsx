@@ -45,6 +45,7 @@ import {
 } from '@heroicons/vue/24/outline'
 import { defineComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { RouterLink } from 'vue-router'
 import CtrlsBar from '../common/CtrlsBar.vue'
 import SelectInput from '../common/SelectInput.vue'
 import TextInput from '../common/TextInput.vue'
@@ -312,6 +313,11 @@ export default defineComponent({
       return (
         <CtrlsBar>
           {content}
+          <div class="px-2 pb-2">
+            <RouterLink class="btn btn-ghost btn-sm min-h-11" to={{ name: ROUTE_NAME.connectionPreferences }}>
+              {t('connectionPreferences')}
+            </RouterLink>
+          </div>
           {pageSettings}
         </CtrlsBar>
       )

@@ -17,7 +17,6 @@
       :state="nodes"
       :disabled="disabled"
       :disconnect-on-select="disconnect"
-      primary
       @change="changeNode"
     />
     <PageSettings :route-name="ROUTE_NAME.proxies">
@@ -90,6 +89,7 @@
 import ManagedNodes from '@/components/managed/ManagedNodes.vue'
 import PageSettings from '@/components/sidebar/PageSettings.vue'
 import { ROUTE_NAME } from '@/constant'
+import { reauthenticateLocalBackend } from '@/helper/local-sign-in'
 import { managedCoreUrl, managedNodesUrl } from '@/helper/managed-core'
 import { activeBackend } from '@/store/setup'
 import type { ManagedNodeChange, ManagedNodesState } from '@/types/managed-panel'
@@ -144,6 +144,8 @@ let nextRefreshAt = 0
 let readSequence = 0
 
 async function request<T>(url: URL, body?: ManagedNodeChange & { revision: number }) {
+  const backend = activeBackend.value
+  if (!backend) throw new PanelError(401, t('unauthorizedTip'))
   const controller = new AbortController()
   pending = controller
   const timer = window.setTimeout(() => controller.abort(), 8000)
@@ -151,7 +153,7 @@ async function request<T>(url: URL, body?: ManagedNodeChange & { revision: numbe
     const response = await fetch(url, {
       method: body ? 'POST' : 'GET',
       headers: {
-        Authorization: 'Bearer ' + (activeBackend.value?.password ?? ''),
+        Authorization: `Bearer ${backend.password}`,
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -159,10 +161,13 @@ async function request<T>(url: URL, body?: ManagedNodeChange & { revision: numbe
       redirect: 'error',
       signal: controller.signal,
     })
+    if (response.status === 401) {
+      await reauthenticateLocalBackend(backend)
+      throw new PanelError(401, t('unauthorizedTip'))
+    }
     const data = await response.json().catch(() => null)
     if (!response.ok || !data) {
-      const message = response.status === 401 ? t('unauthorizedTip') : data?.error || t('managedCoreUnavailable')
-      throw new PanelError(response.status, message)
+      throw new PanelError(response.status, data?.error || t('managedCoreUnavailable'))
     }
     return data as T
   } finally {

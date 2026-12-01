@@ -1,7 +1,9 @@
 <template>
   <section class="space-y-3" :aria-labelledby="`managed-${kind}-title`">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 :id="`managed-${kind}-title`" class="font-semibold">{{ t(isRules ? 'managedRules' : 'managedSubscriptions') }}</h2>
+      <h2 :id="`managed-${kind}-title`" :class="isRules ? 'font-semibold' : 'sr-only'">
+        {{ t(isRules ? 'managedRules' : 'managedSubscriptions') }}
+      </h2>
       <button type="button" class="btn btn-sm" :disabled="disabled" @click="editGroup()">
         {{ t('managedAddGroup') }}
       </button>

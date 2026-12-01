@@ -1,205 +1,191 @@
 <template>
-  <div
-    class="bg-base-200/50 h-full w-full items-center justify-center overflow-auto sm:flex"
-    @keydown.enter="handleSubmit(form)"
+  <main
+    class="bg-base-200/50 grid h-full w-full items-start justify-items-center overflow-y-auto p-4 sm:items-center"
   >
-    <div class="absolute top-4 right-4 max-sm:hidden">
-      <DashboardSettings />
-    </div>
-    <div class="absolute right-4 bottom-4 max-sm:hidden">
-      <LanguageSelect />
-    </div>
-    <div
-      class="border-base-border bg-base-100 mx-auto flex w-96 max-w-[90%] flex-col gap-3 rounded-xl border px-6 py-5 shadow-none max-sm:my-4"
+    <section
+      class="border-base-border bg-base-100 w-full max-w-sm rounded-xl border p-6"
+      aria-labelledby="sign-in-heading"
     >
-      <h1 class="mb-1 text-lg">{{ $t('setup') }}</h1>
-
-      <BackendForm v-model="form" />
-
-      <ReachabilityIndicator
-        class="min-h-5"
-        :status="reachability.status.value"
-        :latency="reachability.latency.value"
-        :message="reachability.message.value"
-        @retry="reachability.retry"
-      />
-
-      <button
-        class="btn btn-primary btn-sm w-full"
-        :disabled="!canSubmit"
-        @click="handleSubmit(form)"
+      <h1
+        id="sign-in-heading"
+        class="text-xl font-semibold"
       >
-        <span
-          v-if="isSubmitting"
-          class="loading loading-spinner loading-xs"
-        ></span>
-        {{ isSubmitting ? $t('backendConnecting') : $t('submit') }}
-      </button>
+        {{ t('signIn') }}
+      </h1>
 
-      <button
-        v-if="backendList.length"
-        class="btn btn-ghost btn-sm w-full"
-        @click="openBackendManager()"
+      <form
+        class="mt-5 space-y-4"
+        method="post"
+        @submit.prevent="handleSubmit"
       >
-        {{ $t('manageBackends') }}
-      </button>
+        <div class="space-y-2">
+          <label
+            for="current-password"
+            class="block text-sm font-medium"
+            >{{ t('password') }}</label
+          >
+          <div class="relative">
+            <input
+              id="current-password"
+              ref="passwordInput"
+              name="password"
+              :type="showPassword ? 'text' : 'password'"
+              autocomplete="current-password"
+              enterkeyhint="go"
+              autocapitalize="off"
+              spellcheck="false"
+              class="input min-h-11 w-full pe-12"
+              :class="{ 'input-error': badPassword }"
+              :aria-describedby="badPassword ? 'sign-in-error' : undefined"
+              :aria-invalid="badPassword"
+              :readonly="isSubmitting"
+              @input="error = ''"
+              required
+            />
+            <button
+              type="button"
+              class="btn btn-ghost absolute inset-y-0 end-0 min-h-11 min-w-11"
+              :aria-label="t(showPassword ? 'hidePassword' : 'showPassword')"
+              aria-controls="current-password"
+              @click="showPassword = !showPassword"
+            >
+              <EyeSlashIcon
+                v-if="showPassword"
+                class="size-5"
+                aria-hidden="true"
+              />
+              <EyeIcon
+                v-else
+                class="size-5"
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+        </div>
+        <p
+          v-if="error"
+          id="sign-in-error"
+          class="text-error text-sm"
+          role="alert"
+        >
+          {{ t(error) }}
+        </p>
+        <button
+          type="submit"
+          class="btn btn-primary min-h-11 w-full"
+          :disabled="isSubmitting"
+        >
+          <span
+            v-if="isSubmitting"
+            class="loading loading-spinner loading-xs"
+            aria-hidden="true"
+          />
+          {{ t(isSubmitting ? 'backendConnecting' : 'signIn') }}
+        </button>
+      </form>
 
-      <RouterLink
-        v-if="isManagedPanel"
-        :to="{ name: 'managed-core' }"
-        class="btn btn-ghost btn-sm"
-      >
-        {{ $t('managedCore') }}
-      </RouterLink>
-
-      <div class="mt-4 sm:hidden">
+      <div class="border-base-border mt-4 flex border-t pt-3">
         <LanguageSelect />
       </div>
-      <div class="absolute top-2 right-2 sm:hidden">
-        <DashboardSettings />
-      </div>
-    </div>
-  </div>
+    </section>
+  </main>
 </template>
 
 <script setup lang="ts">
-import { probeBackend } from '@/assembly/probe'
-import DashboardSettings from '@/components/common/DashboardSettings.vue'
-import ReachabilityIndicator from '@/components/common/ReachabilityIndicator.vue'
-import BackendForm from '@/components/settings/backend/BackendForm.vue'
 import LanguageSelect from '@/components/settings/general/LanguageSelect.vue'
+import { ROUTE_NAME } from '@/constant'
 import { syncSettingsFromCore } from '@/helper/auto-import-settings'
-import { useBackendReachability } from '@/composables/use-backend-reachability'
-import { describeProbeFailure } from '@/helper/connectivity'
-import { isManagedPanel, managedControllerPath, setupDestination } from '@/helper/managed-core'
-import { showNotification } from '@/helper/notification'
-import { getBackendFromUrl, getBackendProbeUrl, getOriginBackend } from '@/helper/utils'
-import router from '@/router'
-import { activeBackend, addBackend, backendList, openBackendManager } from '@/store/setup'
-import type { Backend, BackendType } from '@/types'
-import { computed, ref, watch } from 'vue'
+import { managedCoreUrl, setupDestination } from '@/helper/managed-core'
+import { signInToLocalCore } from '@/store/setup'
+import { EyeIcon, EyeSlashIcon } from '@heroicons/vue/24/outline'
+import { computed, nextTick, onScopeDispose, ref, useTemplateRef } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
 
-type SetupForm = Omit<Backend, 'uuid'>
+const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
 
-const defaultForm: SetupForm = {
-  type: 'clash' as BackendType,
-  protocol: 'http',
-  host: '127.0.0.1',
-  port: '9090',
-  secondaryPath: '',
-  password: '',
-  label: '',
-}
-
-const urlBackend = getBackendFromUrl()
-const connectPanel = isManagedPanel && router.currentRoute.value.query.panel === '1'
-const origin =
-  !urlBackend && (connectPanel || backendList.value.length === 0) ? getOriginBackend() : null
-const originBackend =
-  isManagedPanel && origin
-    ? {
-        ...origin,
-        secondaryPath: connectPanel
-          ? managedControllerPath
-          : origin.secondaryPath || managedControllerPath,
-      }
-    : origin
-const form = ref<SetupForm>({ ...(originBackend ?? defaultForm) })
-
-const reachability = useBackendReachability(form)
-
+const passwordInput = useTemplateRef<HTMLInputElement>('passwordInput')
+const showPassword = ref(false)
 const isSubmitting = ref(false)
-const canSubmit = computed(() => reachability.status.value === 'online' && !isSubmitting.value)
+const error = ref('')
+const badPassword = computed(() => error.value === 'diagnosisUnauthorized')
+let pending: AbortController | undefined
 
-let detectController: AbortController | null = null
+onScopeDispose(() => pending?.abort())
 
-const login = async (backend: SetupForm) => {
-  addBackend(backend)
-  await router.replace(setupDestination(activeBackend.value, router.currentRoute.value.query))
-
-  try {
-    await syncSettingsFromCore()
-  } catch (error) {
-    console.error('Failed to sync settings after login:', error)
-  }
-}
-
-const handleSubmit = async (setupForm: SetupForm) => {
-  const { protocol, host, port } = setupForm
-
-  if (!protocol || !host || !port) return
-  if (isSubmitting.value) return
-
-  detectController?.abort()
-
-  if (
-    window.location.protocol === 'https:' &&
-    protocol === 'http' &&
-    !['::1', '0.0.0.0', '127.0.0.1', 'localhost'].includes(host)
-  ) {
-    showNotification({ content: 'protocolTips' })
-  }
+async function handleSubmit(event: SubmitEvent) {
+  if (isSubmitting.value || !(event.currentTarget instanceof HTMLFormElement)) return
+  const enteredPassword = new FormData(event.currentTarget).get('password')
+  if (typeof enteredPassword !== 'string' || !enteredPassword) return
 
   isSubmitting.value = true
+  error.value = ''
+  const controller = new AbortController()
+  pending = controller
+  let timedOut = false
+  const timer = window.setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, 10000)
 
   try {
-    const result = await probeBackend({ uuid: '', ...setupForm }, undefined, undefined, true)
+    const response = await fetch(managedCoreUrl, {
+      headers: { Authorization: `Bearer ${enteredPassword}` },
+      cache: 'no-store',
+      redirect: 'error',
+      signal: controller.signal,
+    })
 
-    if (!result.ok) {
-      if (result.kind !== 'unauthorized' && setupForm === form.value) {
-        reachability.retry()
-      } else {
-        showNotification({
-          content: await describeProbeFailure(result, getBackendProbeUrl(setupForm)),
-          type: 'alert-error',
-        })
-      }
+    if (controller.signal.aborted) return
+    if (response.status === 401) {
+      error.value = 'diagnosisUnauthorized'
       return
     }
 
-    await login(setupForm)
+    const status = (await response.json())?.status
+    if (controller.signal.aborted) return
+    if (!response.ok || typeof status !== 'string') {
+      error.value = 'managedCoreUnavailable'
+      return
+    }
+
+    const destination = router.resolve(setupDestination(route.query))
+    signInToLocalCore(enteredPassword)
+
+    if (status !== 'running' && destination.name !== ROUTE_NAME.managedCore) {
+      await router.replace({
+        name: ROUTE_NAME.managedCore,
+        query: {
+          returnTo:
+            typeof destination.name === 'string' ? destination.name : ROUTE_NAME.diagnostics,
+          returnHash: destination.hash || undefined,
+          returnSetting:
+            typeof destination.query.setting === 'string' ? destination.query.setting : undefined,
+        },
+      })
+    } else {
+      await router.replace(destination)
+      if (status === 'running') {
+        void syncSettingsFromCore().catch((failure) =>
+          console.error('Failed to sync settings after sign-in:', failure),
+        )
+      }
+    }
+  } catch {
+    if (!controller.signal.aborted || timedOut) {
+      error.value = timedOut ? 'diagnosisTimeout' : 'managedCoreUnavailable'
+    }
   } finally {
+    window.clearTimeout(timer)
+    pending = undefined
     isSubmitting.value = false
-  }
-}
-
-const detectBackend = async (candidates: SetupForm[], signal: AbortSignal) => {
-  const probes = candidates.map((candidate) =>
-    probeBackend({ uuid: '', ...candidate }, undefined, signal, true),
-  )
-
-  for (const [index, probe] of probes.entries()) {
-    const result = await probe
-
-    if (result.ok || result.kind === 'unauthorized') {
-      return { backend: candidates[index], ok: result.ok }
+    if (badPassword.value) {
+      await nextTick()
+      passwordInput.value?.focus()
+      passwordInput.value?.select()
     }
   }
-
-  return null
-}
-
-const autoDetect = async (candidates: SetupForm[]) => {
-  const controller = new AbortController()
-  const stopOnEdit = watch(form, () => controller.abort(), { deep: true })
-
-  detectController = controller
-
-  const detected = await detectBackend(candidates, controller.signal)
-
-  stopOnEdit()
-  if (controller.signal.aborted) return
-  controller.abort()
-
-  form.value = { ...(detected?.backend ?? (isManagedPanel ? candidates[0] : defaultForm)) }
-  if (detected?.ok) await login(detected.backend)
-}
-
-if (urlBackend) {
-  handleSubmit(urlBackend)
-} else if (connectPanel && originBackend) {
-  autoDetect([originBackend])
-} else if (backendList.value.length === 0) {
-  autoDetect(originBackend ? [originBackend, defaultForm] : [defaultForm])
 }
 </script>

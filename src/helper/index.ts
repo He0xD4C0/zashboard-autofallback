@@ -1,7 +1,7 @@
 import { connectionAccessor } from '@/assembly/connections'
 import { proxyMap } from '@/assembly/proxies'
+import { workspaceNavigationGroups } from '@/config/workspace-navigation'
 import { NOT_CONNECTED, PROXY_CHAIN_DIRECTION, PROXY_TYPE, ROUTE_NAME } from '@/constant'
-import { isManagedPanel } from '@/helper/managed-core'
 import { showNotification } from '@/helper/notification'
 import { hiddenGroupMap } from '@/store/proxies'
 import {
@@ -94,11 +94,9 @@ export const getColorForLatency = (latency: number) => {
 }
 
 export const renderRoutes = computed(() =>
-  Object.values(ROUTE_NAME).filter((r) => {
-    if (r === ROUTE_NAME.setup || (!isManagedPanel && r === ROUTE_NAME.proxies)) return false
-    if (!splitOverviewPage.value && r === ROUTE_NAME.overview) return false
-    return true
-  }),
+  workspaceNavigationGroups.flatMap(({ routes }) =>
+    routes.filter((name) => name !== ROUTE_NAME.overview || splitOverviewPage.value),
+  ),
 )
 
 export const applyCustomThemes = () => {

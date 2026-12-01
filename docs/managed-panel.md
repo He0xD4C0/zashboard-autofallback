@@ -5,8 +5,8 @@
 | 用途 | 宿主机默认地址 |
 | --- | --- |
 | Zashboard | `http://<主机地址>:19091`，发布到所有 IPv4 接口 |
-| 内核管理与规则更新 | `http://<主机地址>:19091/#/core` |
-| Mihomo API | `http://127.0.0.1:19090` |
+| 内核管理与规则更新 | `http://<主机地址>:19091/#/system/core` |
+| Mihomo API | 同一地址下的 `/mihomo-api/`，例如 `http://127.0.0.1:19091/mihomo-api/version` |
 | HTTP / SOCKS 代理 | `127.0.0.1:17897` |
 | DNS | `5353/TCP` 和 `5353/UDP`，默认发布到所有 IPv4 接口 |
 
@@ -28,7 +28,7 @@
    docker compose -f compose.example.yaml exec panel panelctl status
    ```
 
-4. 打开面板，使用自动填入的同源后端 `/mihomo-api`，输入 `.env` 中的 `DEV_API_SECRET`。内核停机时可从设置页或首次连接页进入「内核管理」。
+4. 打开界面，输入 `.env` 中的 `DEV_API_SECRET`。浏览器自动使用当前地址的 `/mihomo-api/` 连接容器内核。内核停机时，登录后进入「内核管理」。
 
 默认数据卷为 `mihomo-stack_data`，通过 Compose 的外部卷声明接入。空卷按 `MIHOMO_INITIAL_VERSION` 从官方 Release 下载内核，并使用预置规则清单生成初始配置。第一次生成配置需要可用的订阅和规则文件。
 
@@ -38,7 +38,7 @@
 
 1. 并行开发面板的候选节点与健康度逻辑、规则编译、GUI。面板按组管理订阅与规则来源，按明确顺序合并自定义覆盖。正式内核每次发布收到一份完整配置和一个节点。
 2. 在新栈卷内导入订阅、当前出口和本地覆盖。先校验候选配置，再发布到正式内核。发布失败时由事务恢复上一版运行配置。
-3. CI 验证规则优先级、来源故障、节点退化切换、数据迁移、真实内核加载和 GUI 操作。验证通过后只更新 `mihomo-stack` 的 `panel`，沿用现有卷、端口和地址。
+3. CI 验证规则优先级、来源故障、节点退化切换、数据迁移、真实内核加载和 GUI 操作。验证通过后只更新 `mihomo-stack` 的 `panel`，沿用现有卷、代理端口和 DNS 地址。
 
 默认规则来自 MetaCubeX。用户可主动启用其他 HTTPS 来源。大陆白名单与海外集合重叠时走代理，域名流量按域名分类，无可识别域名的连接才按大陆 IP 白名单分类。
 
@@ -70,6 +70,10 @@ curl --noproxy '' --proxy http://127.0.0.1:17897 -fsS -o /dev/null -w '%{http_co
 - **重建 Panel**在仓库根目录执行 `docker compose -f compose.example.yaml up -d --build panel`。已有内核版本与规则从数据卷加载。
 
 以上 `panelctl` 子命令都通过 `docker compose -f compose.example.yaml exec panel panelctl …` 执行。
+
+Web 界面和 Mihomo API 共用容器的一个管理端口。通过宿主机或局域网直连 `19091` 即可使用界面和 API。宿主机反向代理只负责远程浏览器访问。
+
+容器内的 `panelctl` 通过容器回环地址控制本地管理进程。卷中已有内核和已验证配置时，可离线启停、重启和校验内核。首次下载内核、更新未缓存的版本，以及从上游刷新订阅或规则需要相应的网络连接。
 
 ## 更新规则集
 
@@ -107,7 +111,7 @@ docker compose -f compose.example.yaml exec -T panel panelctl local-rules - < lo
 
 ## 迁移旧部署
 
-在已有 `mihomo-stack` 更新 `panel` 时沿用原数据卷、端口和 API 凭据。可用 `PANEL_MIGRATION_ACTIVE` 传入当前 `出口` 正在使用的节点名。首次启动导入已配置订阅、候选节点和支持的本地覆盖。需要人工确认的旧规则会显示在本地规则页。通过 `panelctl validate`、代理探针和面板候选列表确认迁移结果。
+在已有 `mihomo-stack` 更新 `panel` 时沿用原数据卷、管理入口及 API 凭据。旧脚本如果直接使用 `127.0.0.1:19090`，请改为 `http://127.0.0.1:19091/mihomo-api`，或替换为实际配置的 `DEV_PANEL_PORT`。可用 `PANEL_MIGRATION_ACTIVE` 传入当前 `出口` 正在使用的节点名。首次启动导入已配置订阅、候选节点和支持的本地覆盖。需要人工确认的旧规则会显示在本地规则页。通过 `panelctl validate`、代理探针和面板候选列表确认迁移结果。
 
 ## 备份与恢复
 

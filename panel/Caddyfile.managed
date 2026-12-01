@@ -23,7 +23,10 @@
 
 :8080 {
 	@diagnosticEntry path /diagnostics /diagnostics/
-	redir @diagnosticEntry /#/diagnostics 302
+	redir @diagnosticEntry /#/monitor/diagnostics 302
+
+	@workspaceEntry path /monitor/* /traffic/* /system/* /login /login/
+	redir @workspaceEntry /#{uri} 302
 
 	handle /healthz {
 		reverse_proxy 127.0.0.1:9081
@@ -50,11 +53,5 @@
 		header Cache-Control "no-cache"
 		try_files {path} /index.html
 		file_server
-	}
-}
-
-:9091 {
-	route {
-		import controller
 	}
 }

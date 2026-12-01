@@ -10,7 +10,6 @@
     >
       <SideBar
         class="absolute inset-y-0 left-0"
-        :routes="primaryRoutes"
         @transitionend="syncSidebarLayoutState"
       >
         <template
@@ -35,7 +34,7 @@
         </template>
       </SideBar>
     </div>
-    <RouterView v-slot="{ Component, route }">
+    <RouterView v-slot="{ Component }">
       <div
         class="relative min-w-0 flex-1 overflow-hidden"
         ref="swiperRef"
@@ -49,7 +48,9 @@
             :mode="pageTransitionMode"
             @before-leave="onPageBeforeLeave"
           >
-            <Component :is="Component" />
+            <KeepAlive include="SubscriptionsPage,RulesManagementPage">
+              <Component :is="Component" />
+            </KeepAlive>
           </Transition>
         </div>
 
@@ -59,31 +60,50 @@
             :aria-label="t('shellNavigation')"
             :style="{
               bottom: 'calc(var(--spacing) * 2 + env(safe-area-inset-bottom))',
-              '--tab-count': primaryRoutes.length + Number(hasPageSettings),
+              '--tab-count': dockRoutes.length + 1 + Number(hasPageSettings),
               '--tab-index': tabIndex,
             }"
             ref="dockRef"
           >
             <span
-              v-if="tabIndex >= 0"
+              aria-hidden="true"
               class="tab-bar-indicator"
             />
-            <button
-              v-for="r in primaryRoutes"
-              :key="r"
-              type="button"
-              @click="router.push({ name: r, replace: true })"
+            <RouterLink
+              v-for="name in dockRoutes"
+              :key="name"
+              :to="{ name }"
+              replace
               class="tab-bar-item"
-              :aria-current="r === route.name ? 'page' : undefined"
+              :aria-label="t(routeLabel(name))"
+              :aria-current="
+                name === route.name ? 'page' : name === primaryRoute ? 'location' : undefined
+              "
             >
               <component
-                :is="ROUTE_ICON_MAP[r]"
+                :is="ROUTE_ICON_MAP[name]"
                 class="tab-bar-icon"
                 aria-hidden="true"
               />
               <span class="tab-bar-label">
-                {{ $t(r) }}
+                {{ t(routeLabel(name)) }}
               </span>
+            </RouterLink>
+            <button
+              type="button"
+              class="tab-bar-item"
+              :class="{ 'tab-bar-item-current': tabIndex === dockRoutes.length }"
+              :aria-label="t('shellAllPages')"
+              aria-haspopup="dialog"
+              :aria-expanded="menuOpen"
+              :aria-controls="menuDialogId"
+              @click="menuOpen = true"
+            >
+              <Bars3Icon
+                class="tab-bar-icon"
+                aria-hidden="true"
+              />
+              <span class="tab-bar-label">{{ t('shellAllPages') }}</span>
             </button>
             <button
               v-if="hasPageSettings"
@@ -120,6 +140,11 @@
         </template>
       </div>
     </RouterView>
+    <WorkspaceMenuDialog
+      v-if="isMiddleScreen"
+      v-model="menuOpen"
+      :id="menuDialogId"
+    />
     <aside
       v-if="hasPageSettings && isWideWorkspace"
       ref="settingsAside"
@@ -171,46 +196,57 @@
 
 <script setup lang="ts">
 import { isBackendAvailable } from '@/assembly/probe'
-import { panelOwnsRouting } from '@/assembly/managed-policy'
 import { startBackendSession } from '@/assembly/session'
-import { pageSettingsTarget } from '@/components/sidebar/PageSettings.vue'
+import { pageSettingsTarget, registerPageSettings } from '@/components/sidebar/PageSettings.vue'
 import SideBar from '@/components/sidebar/SideBar.vue'
+import WorkspaceMenuDialog from '@/components/sidebar/WorkspaceMenuDialog.vue'
+import { routeLabel, workspacePrimaryRoute } from '@/config/workspace-navigation'
 import { dockTop } from '@/helper/padding-views'
 import { checkUIUpdate } from '@/assembly/version'
 import { pageTransitionMode, pageTransitionName } from '@/helper/page-transition'
 import { useDialogOpenState } from '@/composables/use-dialog-state'
 import { useSwipeRouter } from '@/composables/use-swipe-router'
 import { ROUTE_ICON_MAP, ROUTE_NAME } from '@/constant'
-import { renderRoutes } from '@/helper'
 import { isMiddleScreen, isWideWorkspace } from '@/helper/utils'
 import { fetchProxies } from '@/assembly/proxies'
 import { isSidebarCollapsed } from '@/store/settings'
 import { activeBackend, activeUuid } from '@/store/setup'
-import { AdjustmentsHorizontalIcon, XMarkIcon } from '@heroicons/vue/24/outline'
-import { useDocumentVisibility, useElementBounding } from '@vueuse/core'
-import { computed, provide, ref, useId, useTemplateRef, watch } from 'vue'
+import { AdjustmentsHorizontalIcon, Bars3Icon, XMarkIcon } from '@heroicons/vue/24/outline'
+import { useDocumentVisibility, useElementBounding, usePreferredReducedMotion } from '@vueuse/core'
+import { computed, provide, reactive, ref, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RouterView, useRoute, useRouter } from 'vue-router'
+import { RouterLink, RouterView, useRoute } from 'vue-router'
 
 const { t } = useI18n()
 const route = useRoute()
-const router = useRouter()
 const { swiperRef, pageRef, onPageBeforeLeave } = useSwipeRouter()
 const sidebarLayoutCollapsed = ref(isSidebarCollapsed.value)
-const primaryRoutes = renderRoutes
-const tabIndex = computed(() => primaryRoutes.value.findIndex((name) => name === route.name))
-const pageSettingsRoutes = new Set<string>([
+const reducedMotion = usePreferredReducedMotion()
+
+const dockRoutes = [
   ROUTE_NAME.diagnostics,
-  ROUTE_NAME.exits,
-  ROUTE_NAME.overview,
   ROUTE_NAME.connections,
-  ROUTE_NAME.rules,
-  ROUTE_NAME.logs,
-])
-const hasPageSettings = computed(() =>
-  route.name === ROUTE_NAME.proxies
-    ? panelOwnsRouting.value
-    : typeof route.name === 'string' && pageSettingsRoutes.has(route.name),
+  ROUTE_NAME.proxies,
+  ROUTE_NAME.exits,
+]
+const primaryRoute = computed(() => workspacePrimaryRoute(route.name as ROUTE_NAME))
+const tabIndex = computed(() => {
+  const current = dockRoutes.indexOf(primaryRoute.value)
+  return current === -1 ? dockRoutes.length : current
+})
+const menuOpen = ref(false)
+const menuDialogId = useId()
+useDialogOpenState(menuOpen)
+watch(
+  () => route.name,
+  () => {
+    menuOpen.value = false
+  },
+)
+
+const pageSettingsRoutes = reactive(new Map<string, number>())
+const hasPageSettings = computed(
+  () => typeof route.name === 'string' && pageSettingsRoutes.has(route.name),
 )
 const settingsOpen = ref(false)
 useDialogOpenState(settingsOpen)
@@ -218,6 +254,14 @@ const settingsDialogId = useId()
 const settingsDialog = useTemplateRef<HTMLDialogElement>('settingsDialog')
 const settingsAside = useTemplateRef<HTMLElement>('settingsAside')
 provide(pageSettingsTarget, useTemplateRef<HTMLElement>('settingsPane'))
+provide(registerPageSettings, (name) => {
+  pageSettingsRoutes.set(name, (pageSettingsRoutes.get(name) ?? 0) + 1)
+  return () => {
+    const count = pageSettingsRoutes.get(name) ?? 0
+    if (count <= 1) pageSettingsRoutes.delete(name)
+    else pageSettingsRoutes.set(name, count - 1)
+  }
+})
 
 watch(
   [settingsOpen, settingsDialog],
@@ -234,9 +278,10 @@ const opensOverviewSettings = computed(
 )
 
 watch(
-  [() => route.name, opensOverviewSettings],
+  [() => route.name, opensOverviewSettings, hasPageSettings],
   () => {
-    settingsOpen.value = opensOverviewSettings.value && !isWideWorkspace.value
+    settingsOpen.value =
+      hasPageSettings.value && opensOverviewSettings.value && !isWideWorkspace.value
   },
   { immediate: true, flush: 'post' },
 )
@@ -260,9 +305,9 @@ const syncSidebarLayoutState = () => {
   sidebarLayoutCollapsed.value = isSidebarCollapsed.value
 }
 
-watch(isSidebarCollapsed, (value) => {
-  if (value) {
-    sidebarLayoutCollapsed.value = true
+watch([isSidebarCollapsed, reducedMotion], ([collapsed, motion]) => {
+  if (collapsed || motion === 'reduce') {
+    sidebarLayoutCollapsed.value = collapsed
   }
 })
 
@@ -270,6 +315,7 @@ watch(
   isMiddleScreen,
   (value) => {
     if (!value) {
+      menuOpen.value = false
       sidebarLayoutCollapsed.value = isSidebarCollapsed.value
     }
   },
@@ -387,7 +433,7 @@ checkUIUpdate().catch(() => {})
   transform: scale(0.92);
 }
 
-.tab-bar-item[aria-current='page'] {
+.tab-bar-item:is([aria-current='page'], [aria-current='location'], .tab-bar-item-current) {
   color: var(--color-primary);
 }
 
@@ -403,17 +449,22 @@ checkUIUpdate().catch(() => {})
 }
 
 .tab-bar-label {
+  display: -webkit-box;
   max-width: 100%;
   overflow: hidden;
   font-size: 0.625rem;
   font-weight: 500;
   line-height: 0.75rem;
   letter-spacing: 0.01em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-align: center;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
-.tab-bar-item[aria-current='page'] .tab-bar-label {
+.tab-bar-item:is([aria-current='page'], [aria-current='location'], .tab-bar-item-current)
+  .tab-bar-label {
   font-weight: 600;
 }
 

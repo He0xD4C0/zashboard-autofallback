@@ -1,6 +1,6 @@
 import { proxyProviederList } from '@/assembly/proxies'
 import { ruleProviderList } from '@/assembly/rules'
-import { useSettingsSection } from '@/composables/use-settings-section'
+import { workspacePrimaryRoute } from '@/config/workspace-navigation'
 import { CONNECTION_TAB_TYPE, PROXY_TAB_TYPE, ROUTE_NAME, RULE_TAB_TYPE } from '@/constant'
 import { renderRoutes } from '@/helper'
 import { openDialogCount } from '@/helper/dialog'
@@ -92,7 +92,12 @@ export const useSwipeRouter = () => {
   const pageRef = ref<HTMLElement | null>(null)
   const route = useRoute()
   const router = useRouter()
-  const { isSettingsSubPage, exitSection } = useSettingsSection()
+  const parentRoute = computed(() => {
+    const current = route.name as ROUTE_NAME | undefined
+    return current && workspacePrimaryRoute(current) !== current
+      ? workspacePrimaryRoute(current)
+      : undefined
+  })
 
   const swipeList = computed<SwipeEntry[]>(() => {
     return flatten(
@@ -149,7 +154,7 @@ export const useSwipeRouter = () => {
   }
 
   const canCommit = (direction: SwipeDirection) => {
-    if (isSettingsSubPage.value) return direction === 'right'
+    if (parentRoute.value) return direction === 'right'
     return Boolean(resolveTarget(direction))
   }
 
@@ -239,9 +244,10 @@ export const useSwipeRouter = () => {
     const width = el.clientWidth
     const exitOffset = direction === 'left' ? -width : width
 
-    if (isSettingsSubPage.value) {
+    if (parentRoute.value) {
+      const name = parentRoute.value
       await animateOffset(exitOffset, exitDuration(width))
-      await exitSection()
+      await router.push({ name })
       setOffset(0)
       gestureState = 'idle'
       return

@@ -127,6 +127,7 @@ export const createMockServer = async ({
   nodes = 60,
   connections = 300,
   providers: providerCount = 4,
+  assetOrigin,
 } = {}) => {
   const fixture = buildFixture({ groups, nodes, connections, providers: providerCount })
   const { proxies, providers, nodeNames, activeConnections } = fixture
@@ -183,7 +184,22 @@ export const createMockServer = async ({
     })
 
   const server = createServer(async (req, res) => {
-    const { pathname } = new URL(req.url, 'http://localhost')
+    let { pathname } = new URL(req.url, 'http://localhost')
+
+    if (assetOrigin && pathname.startsWith('/mihomo-api/')) {
+      pathname = pathname.slice('/mihomo-api'.length)
+    } else if (assetOrigin && pathname === '/autofallback/core') {
+      return json(res, { status: 'running', autoFallback: false })
+    } else if (assetOrigin && !pathname.startsWith('/__mock/')) {
+      try {
+        const asset = await fetch(assetOrigin + req.url)
+        res.writeHead(asset.status, { 'content-type': asset.headers.get('content-type') ?? '' })
+        return res.end(Buffer.from(await asset.arrayBuffer()))
+      } catch {
+        res.writeHead(502)
+        return res.end()
+      }
+    }
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204, CORS)
@@ -266,11 +282,12 @@ export const createMockServer = async ({
     )
 
     const { pathname } = new URL(req.url, 'http://localhost')
+    const endpoint = assetOrigin ? pathname.replace(/^\/mihomo-api(?=\/)/, '') : pathname
     let tick = 0
     const timer = setInterval(() => {
       tick++
       try {
-        if (pathname.startsWith('/connections')) {
+        if (endpoint.startsWith('/connections')) {
           socket.write(
             websocketFrame(
               JSON.stringify({
@@ -285,9 +302,9 @@ export const createMockServer = async ({
               }),
             ),
           )
-        } else if (pathname.startsWith('/traffic')) {
+        } else if (endpoint.startsWith('/traffic')) {
           socket.write(websocketFrame(JSON.stringify({ up: 1e6, down: 5e6 })))
-        } else if (pathname.startsWith('/memory')) {
+        } else if (endpoint.startsWith('/memory')) {
           socket.write(websocketFrame(JSON.stringify({ inuse: 1e8, oslimit: 0 })))
         }
       } catch {

@@ -1,6 +1,8 @@
+import { reauthenticateLocalBackend } from '@/helper/local-sign-in'
 import { isManagedBackend, managedCoreUrl } from '@/helper/managed-core'
 import { i18n } from '@/i18n'
 import { activeBackend } from '@/store/setup'
+import type { Backend } from '@/types'
 import type { ManagedRevision } from '@/types/managed-panel'
 import { computed, ref, watch } from 'vue'
 
@@ -21,12 +23,12 @@ export const manualProxySelectionLocked = computed(
     (panelOwnsRouting.value || managedAutoFallback.value || policySaving.value),
 )
 
-async function requestPolicy(password: string, enabled?: boolean) {
+async function requestPolicy(backend: Backend, enabled?: boolean) {
   const writing = enabled !== undefined
   const response = await fetch(writing ? policyUrl : managedCoreUrl, {
     method: writing ? 'POST' : 'GET',
     headers: {
-      Authorization: `Bearer ${password}`,
+      Authorization: `Bearer ${backend.password}`,
       ...(writing ? { 'Content-Type': 'application/json' } : {}),
     },
     body: writing ? JSON.stringify({ autoFallback: enabled }) : undefined,
@@ -35,7 +37,10 @@ async function requestPolicy(password: string, enabled?: boolean) {
     signal: AbortSignal.timeout(5000),
   })
 
-  if (response.status === 401) throw new Error(i18n.global.t('unauthorizedTip'))
+  if (response.status === 401) {
+    await reauthenticateLocalBackend(backend)
+    throw new Error(i18n.global.t('unauthorizedTip'))
+  }
 
   const data = await response.json().catch(() => null)
   if (!response.ok || typeof data?.autoFallback !== 'boolean') {
@@ -50,7 +55,7 @@ async function refreshPolicy() {
 
   const revision = ++policyRevision
   try {
-    const policy = await requestPolicy(backend.password)
+    const policy = await requestPolicy(backend)
     if (revision !== policyRevision || backend !== activeBackend.value) return
     panelRouting.value =
       Number.isInteger(policy.revision) && Number.isInteger(policy.activeRevision)
@@ -70,7 +75,7 @@ export async function setManagedAutoFallback(enabled: boolean) {
   const revision = ++policyRevision
   policySaving.value = true
   try {
-    const confirmed = await requestPolicy(backend.password, enabled)
+    const confirmed = await requestPolicy(backend, enabled)
     if (revision === policyRevision && backend === activeBackend.value) {
       storedAutoFallback.value = confirmed.autoFallback
       managedPolicyLoadFailed.value = false

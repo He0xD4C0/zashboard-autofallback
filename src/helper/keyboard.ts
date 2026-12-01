@@ -3,8 +3,6 @@ import { keyboardShortcuts } from '@/store/settings'
 export enum KEYBOARD_SHORTCUT_ACTION {
   TOGGLE_SIDEBAR = 'sidebar:toggle',
   TOGGLE_MANAGE_HIDDEN_GROUP = 'proxies:toggle-manage-hidden-group',
-  BACKEND_PREVIOUS = 'backend:previous',
-  BACKEND_NEXT = 'backend:next',
   PAGE_1 = 'page:1',
   PAGE_2 = 'page:2',
   PAGE_3 = 'page:3',
@@ -53,14 +51,6 @@ export const KEYBOARD_SHORTCUTS = {
   [KEYBOARD_SHORTCUT_ACTION.TOGGLE_MANAGE_HIDDEN_GROUP]: {
     defaultKey: 'H',
     label: 'manageHiddenGroup',
-  },
-  [KEYBOARD_SHORTCUT_ACTION.BACKEND_PREVIOUS]: {
-    defaultKey: 'P',
-    label: 'switchToPreviousBackend',
-  },
-  [KEYBOARD_SHORTCUT_ACTION.BACKEND_NEXT]: {
-    defaultKey: 'N',
-    label: 'switchToNextBackend',
   },
   [KEYBOARD_SHORTCUT_ACTION.PAGE_1]: {
     defaultKey: '1',

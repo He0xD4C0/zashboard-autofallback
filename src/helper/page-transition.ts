@@ -1,16 +1,9 @@
-import { ROUTE_NAME } from '@/constant'
 import { renderRoutes } from '@/helper'
 import { isMiddleScreen } from '@/helper/utils'
 import { computed, ref } from 'vue'
 import type { RouteLocationNormalized } from 'vue-router'
 
 export type SlideDirection = 'slide-left' | 'slide-right' | ''
-
-export type SettingsPaneTransition = 'push' | 'pop' | ''
-
-const navigationLevel = (route: RouteLocationNormalized) => {
-  return route.name === ROUTE_NAME.settings && route.query.section ? 1 : 0
-}
 
 const slideDirection = ref<SlideDirection>('')
 
@@ -19,8 +12,6 @@ let pendingSwipeDirection: SlideDirection = ''
 export const setPendingSwipeDirection = (direction: SlideDirection) => {
   pendingSwipeDirection = direction
 }
-
-export const settingsPaneTransition = ref<SettingsPaneTransition>('')
 
 export const pageTransitionName = computed(() =>
   isMiddleScreen.value ? slideDirection.value : 'page',
@@ -57,12 +48,8 @@ export const resolvePageTransition = (
 
   if (to.name !== from.name) {
     slideDirection.value = swipeDirection || resolveSlideDirection(to, from)
-    settingsPaneTransition.value = ''
     return
   }
 
-  const levelDelta = isMiddleScreen.value ? navigationLevel(to) - navigationLevel(from) : 0
-
   slideDirection.value = ''
-  settingsPaneTransition.value = levelDelta > 0 ? 'push' : levelDelta < 0 ? 'pop' : ''
 }

@@ -145,9 +145,9 @@ try {
   await page.scrollTo(keptTop)
   await sleep(800)
   const anchorBeforeRouteChange = await pageAnchor()
-  await page.evaluate(`location.hash = '#/connections'`)
+  await page.evaluate(`location.hash = '#/monitor/connections'`)
   await sleep(1500)
-  await page.evaluate(`location.hash = '#/exits'`)
+  await page.evaluate(`location.hash = '#/traffic/exits'`)
   await sleep(2500)
 
   const restoredAnchor = await pageAnchor()

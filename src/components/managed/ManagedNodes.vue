@@ -1,27 +1,21 @@
 <template>
   <section class="space-y-3" :aria-labelledby="headingId">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <component :is="primary ? 'h1' : 'h2'" :id="headingId" class="font-semibold"
-        :class="{ 'text-2xl': primary }">{{ t(primary ? 'managedChooseProxyNode' : 'managedNodes') }}</component>
-      <RouterLink v-if="!primary" :to="{ name: ROUTE_NAME.proxies }" class="btn btn-sm min-h-11">
-        {{ t('managedChooseProxyNode') }}
-      </RouterLink>
-    </div>
+    <h1 :id="headingId" class="text-2xl font-semibold">{{ t('managedChooseProxyNode') }}</h1>
     <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
       <dt>{{ t('managedActiveNode') }}</dt>
       <dd class="wrap-anywhere">{{ nodeName(state.activeId) }}</dd>
       <dt>{{ t('managedPreferredNode') }}</dt>
       <dd class="wrap-anywhere">{{ nodeName(state.preferredId) }}</dd>
     </dl>
-    <p v-if="primary && state.autoFallback" class="text-sm opacity-80">
+    <p v-if="state.autoFallback" class="text-sm opacity-80">
       {{ t('managedProxySelectionLocked') }}
     </p>
-    <label v-if="primary && state.nodes.length" class="block max-w-sm">
+    <label v-if="state.nodes.length" class="block max-w-sm">
       <span class="mb-1 block text-sm">{{ t('search') }}</span>
       <input v-model.trim="query" type="search" class="input input-bordered w-full" />
     </label>
     <p v-if="!visibleNodes.length" class="text-sm opacity-70">{{ t('noData') }}</p>
-    <ul v-else-if="primary" class="node-grid grid gap-3">
+    <ul v-else class="node-grid grid gap-3">
       <li v-for="node in visibleNodes" :key="node.id" class="min-w-0">
         <article class="node-card relative grid h-full grid-rows-[1fr_auto] rounded-box border">
           <button
@@ -66,32 +60,10 @@
         </article>
       </li>
     </ul>
-    <ul v-else class="divide-y divide-base-300">
-      <li v-for="node in visibleNodes" :key="node.id" class="flex flex-wrap items-center justify-between gap-2 py-2">
-        <div class="min-w-0">
-          <p class="text-sm font-medium wrap-anywhere">{{ node.name }}</p>
-          <p class="text-xs opacity-70">
-            <span :class="statusClass(node.health)">{{ t(statusLabels[node.health]) }}</span>
-            <span v-if="node.id === state.activeId"> · {{ t('managedActiveNode') }}</span>
-            <span v-if="node.id === state.preferredId"> · {{ t('managedPreferredNode') }}</span>
-          </p>
-          <p v-if="node.latencyMs !== null || node.score !== null || node.lastChecked" class="text-xs opacity-70">
-            <span v-if="node.latencyMs !== null" class="mr-2">{{ t('latency') }} {{ node.latencyMs }} ms</span>
-            <span v-if="node.score !== null" class="mr-2">{{ t('managedNodeScore', { score: node.score }) }}</span>
-            <time v-if="node.lastChecked" :datetime="node.lastChecked">{{ date(node.lastChecked) }}</time>
-          </p>
-        </div>
-        <div class="flex flex-wrap gap-1">
-          <button type="button" class="btn btn-xs" :disabled="disabled"
-            @click="emit('change', { action: 'probe', id: node.id })">{{ t('managedTestNode') }}</button>
-        </div>
-      </li>
-    </ul>
   </section>
 </template>
 
 <script setup lang="ts">
-import { ROUTE_NAME } from '@/constant'
 import type { ManagedNode, ManagedNodeChange, ManagedNodesState } from '@/types/managed-panel'
 import { CheckCircleIcon } from '@heroicons/vue/24/outline'
 import { computed, ref } from 'vue'
@@ -100,12 +72,11 @@ import { useI18n } from 'vue-i18n'
 const props = defineProps<{
   state: ManagedNodesState
   disabled: boolean
-  primary?: boolean
   disconnectOnSelect?: boolean
 }>()
 const emit = defineEmits<{ change: [request: ManagedNodeChange] }>()
 const { t, locale } = useI18n()
-const headingId = computed(() => props.primary ? 'managed-proxy-nodes-title' : 'managed-nodes-title')
+const headingId = 'managed-proxy-nodes-title'
 const query = ref('')
 const selectedId = computed(() =>
   (props.state.autoFallback ? null : props.state.preferredId) ?? props.state.activeId,

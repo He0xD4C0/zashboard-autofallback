@@ -44,7 +44,7 @@ const handleRequest = async (request, response) => {
   const job = url.searchParams.get('job')
   if (request.method === 'GET') {
     const snapshots = {
-      core: { status: 'running', current: 'v1.19.33', previous: null, busy: false, message: '',
+      core: { status: 'running', current: 'v1.19.33', previous: null, autoFallback: true, busy: false, message: '',
         ...(job && { job: { id: job, status: 'ok', message: '' } }) },
       subscriptions: { groups: subscriptions },
       rules: { groups: ruleGroups, localRules: rules },
@@ -103,7 +103,8 @@ try {
   })
   browser = await connectBrowser(debuggingPort)
   const page = await browser.newPage({ width: 390, height: 844, mobile: true })
-  await page.goto(`http://127.0.0.1:${server.address().port}/#/core`)
+  const origin = `http://127.0.0.1:${server.address().port}`
+  await page.goto(`${origin}/#/traffic/subscriptions`)
   const dom = (code) => page.evaluate(`(() => {
     const el = (selector) => document.querySelector(selector)
     const section = (name) => el('[aria-labelledby="managed-' + name + '-title"]')
@@ -118,22 +119,29 @@ try {
     await waitFor(() => dom(`return Boolean(${code})`), { timeout: 8000 }), null, message,
   )
 
-  await expect('el(\'input[type="password"]\')', 'Managed build must expose the core login')
-  await dom(`fill(el('input[type="password"]'), ${JSON.stringify(password)}); click('Submit')`)
-  await expect('Boolean(section("subscriptions") && section("local-rules") && section("nodes"))', 'Grouped controls did not load')
+  await expect('el(\'input[type="password"]\')', 'Managed build must expose the local login')
+  await dom(`fill(el('input[type="password"]'), ${JSON.stringify(password)}); click('Sign in')`)
+  await expect('location.hash === "#/traffic/subscriptions" && section("subscriptions") && !section("local-rules")', 'Subscription controls did not load in their own page')
   await dom(`click('Add source', section('subscriptions'))`)
   await dom(`const form = section('subscriptions').querySelector('article form');
     fill(form.querySelector('input[type="text"], input:not([type])'), 'Draft');
-    fill(form.querySelector('input[type="url"]'), ${JSON.stringify(draftUrl)});
-    click('Preview link', form)`)
-  await expect('el(\'[role="dialog"] .table\')?.innerText.includes("Preview node")', 'Draft preview did not render')
+    fill(form.querySelector('input[type="url"]'), ${JSON.stringify(draftUrl)})`)
+  await page.goto(`${origin}/#/traffic/rules/manage`)
+  await expect('section("local-rules") && !section("subscriptions")', 'Could not navigate away from the open subscription editor')
+  await page.goto(`${origin}/#/traffic/subscriptions`)
+  await expect(`section('subscriptions')?.querySelector('article form input[type="url"]')?.value === ${JSON.stringify(draftUrl)}`,
+    'Unsaved subscription input did not survive changing pages')
+  await dom(`click('Preview link', section('subscriptions').querySelector('article form'))`)
+  await expect('el(\'dialog[open] .table\')?.innerText.includes("Preview node")', 'Draft preview did not render')
   assert.equal(requests.at(-1).action, 'preview')
   assert.equal(revision, 1, 'preview must not save')
-  await dom(`el('[role="dialog"] [aria-label="close"]').click()`)
+  await dom(`el('dialog[open] [aria-label="Close" i]').click()`)
   await dom(`click('Save', section('subscriptions'))`)
   await expect('body().includes("draft.invalid")', 'Source draft did not appear')
   assert.equal(await dom('return body().includes("fixture-token")'), false)
 
+  await page.goto(`${origin}/#/traffic/rules/manage`)
+  await expect('section("rules") && section("local-rules") && !section("subscriptions")', 'Rules management did not open separately from Subscriptions')
   await dom(`click('Add group', section('rules'))`)
   await dom(`const form = section('rules').querySelector('form');
     fill(form.querySelector('input:not([type])'), 'Custom domains');
@@ -148,17 +156,28 @@ try {
     fill(form.querySelector('input'), ${JSON.stringify(newRule)}); click('Save', form)`)
   await expect('body().includes("Fixture revision conflict") && !button("Save", section("local-rules")).disabled', 'Rule conflict did not keep the editor usable')
   assert.equal(await dom(`return section('local-rules').querySelector('input').value`), newRule)
+  await page.goto(`${origin}/#/traffic/subscriptions`)
+  await expect('section("subscriptions") && !body().includes("Fixture revision conflict")', 'A rule-edit error leaked into Subscriptions')
+  await page.goto(`${origin}/#/traffic/rules/manage`)
+  await expect(`body().includes('Fixture revision conflict') && section('local-rules').querySelector('input').value === ${JSON.stringify(newRule)}`,
+    'Returning to Rules management lost the conflict or the entered rule')
   await dom(`click('Save', section('local-rules'))`)
   await expect(`body().includes(${JSON.stringify(newRule)}) && !button("Apply").disabled`, 'Pending rule draft did not load')
   assert.equal(activeRevision, 1)
   await dom(`click('Apply')`)
   await expect(`body().includes('Active revision ${revision}') && !button('Apply')`, 'Apply did not update the active revision')
 
-  await expect(`section('nodes').querySelector('a[href="#/proxies"]')?.textContent.trim() === 'Choose proxy node'`,
-    'Core node summary did not offer the Proxies node picker')
-  assert.equal(await dom(`return Boolean(button('Select node', section('nodes')) || section('nodes').querySelector('[role="switch"]'))`), false)
-  await expect('!button("Test node", section("nodes").querySelectorAll("li")[1]).disabled', 'Apply operation did not finish')
-  await dom(`click('Test node', section('nodes').querySelectorAll('li')[1])`)
+  await page.goto(`${origin}/#/traffic/subscriptions`)
+  await expect(`body().includes('Active revision ${revision}') && body().includes('draft.invalid') && !button('Apply')`,
+    'Publishing from Rules management did not activate the saved subscription draft')
+
+  await page.goto(`${origin}/#/system/core`)
+  await expect('button("Restart core") && !section("subscriptions") && !section("local-rules")', 'Core controls did not have their own page')
+
+  await page.goto(`${origin}/#/traffic/proxies`)
+  const fixtureBProbe = `el('button[aria-pressed][aria-labelledby$="-node-b"]')?.closest('article')?.querySelector('footer button')`
+  await expect(`${fixtureBProbe}?.disabled === false`, 'The Proxies page did not show the node test action')
+  await dom(`${fixtureBProbe}.click()`)
   assert.notEqual(await waitFor(() => requests.at(-1)?.action === 'probe', { timeout: 8000 }), null)
   assert.deepEqual(requests.at(-1), { kind: 'nodes', action: 'probe', id: 'node-b', revision })
   console.log('Managed Panel browser smoke passed')

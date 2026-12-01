@@ -25,8 +25,9 @@ export const startHarness = async ({
     throw new Error('dist/ 里没有构建产物,先跑 pnpm build(或用 --url 指到已经跑着的服务)')
   }
 
-  const mock = await createMockServer({ groups, nodes, connections })
-  const app = appUrl ? { url: appUrl, close: () => {} } : await serveDirectory(DIST_DIR)
+  const assets = appUrl ? { url: appUrl.replace(/\/$/, ''), close: () => {} } : await serveDirectory(DIST_DIR)
+  const mock = await createMockServer({ groups, nodes, connections, assetOrigin: assets.url })
+  const app = { url: mock.url }
   const debuggingPort = await findFreePort()
   const chrome = await launchChrome({ port: debuggingPort, headless })
   const browser = await connectBrowser(debuggingPort)
@@ -53,21 +54,7 @@ export const startHarness = async ({
     }
 
     await page.evaluate(`
-      localStorage.setItem('setup/api-list', ${JSON.stringify(
-        JSON.stringify([
-          {
-            uuid: 'perf',
-            type: 'clash',
-            protocol: 'http',
-            host: '127.0.0.1',
-            port: String(mock.port),
-            password: '',
-            secondaryPath: '',
-            label: 'perf',
-          },
-        ]),
-      )})
-      localStorage.setItem('setup/active-uuid', 'perf')
+      localStorage.setItem('setup/local-credential', '{"uuid":"perf","password":""}')
       ${Object.entries(settings)
         .map(
           ([key, value]) =>
@@ -75,7 +62,7 @@ export const startHarness = async ({
         )
         .join('\n      ')}
     `)
-    if ((await page.evaluate(`localStorage.getItem('setup/active-uuid')`)) !== 'perf') {
+    if ((await page.evaluate(`JSON.parse(localStorage.getItem('setup/local-credential'))?.uuid`)) !== 'perf') {
       await page.close()
       throw new Error('后端配置没写进 localStorage,seed 逻辑或存储键可能变了')
     }
@@ -83,8 +70,8 @@ export const startHarness = async ({
     // 计时起点定在这里:seed 与冷启动不算用户的等待,「刷新出口页到看见卡片」才是
     const navigationStartedAt = Date.now()
 
-    await page.goto(`${app.url}/#/exits`)
-    await page.reload()
+    // Use a document navigation to load the credential before the router runs.
+    await page.goto(`${app.url}/?harness=1#/traffic/exits`)
 
     const exitsPage = withProxiesHelpers(page)
 
@@ -94,7 +81,7 @@ export const startHarness = async ({
     const ready = await waitFor(
       async () =>
         await page.evaluate(
-          `Boolean(document.querySelector('.overflow-y-scroll')) && location.hash === '#/exits'`,
+          `Boolean(document.querySelector('.overflow-y-scroll')) && location.hash === '#/traffic/exits'`,
         ),
       { timeout: 30000, interval: 200 },
     )
@@ -122,7 +109,7 @@ export const startHarness = async ({
     async close() {
       browser.close()
       await chrome.close()
-      await app.close()
+      await assets.close()
       await mock.close()
     },
   }

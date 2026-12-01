@@ -76,42 +76,11 @@ pnpm build
 node test/collapse.mjs
 ```
 
-## 后端自动连接：`pnpm test:setup`
+## 本地登录与导航回归
 
-构建后运行，检查设置页的 URL 参数登录、同源自动登录、`127.0.0.1:9090` 自动登录，以及它们之间的优先级。
+构建后运行 `pnpm test:setup`。脚本启动同源的静态界面、模拟管理接口和 Mihomo 控制器，覆盖密码登录和错误提示、既有凭据迁移、外部地址和 URL 参数隔离、诊断直达、代理卡片、检查间隔以及窄屏页面设置。
 
-```bash
-pnpm build
-pnpm test:setup
-```
-
-脚本起两个假服务：一个同时提供构建产物和同源 API，另一个通过 Chrome 的 `--host-resolver-rules` 接管 `127.0.0.1:9090`。每个场景可以单独控制两边 `/version` 的响应（正常、要求 secret、401、HTML、缺少版本字段的 JSON、连接断开、延迟），所以不会碰到本机真实运行的内核。
-
-覆盖的场景按分组输出：
-
-- **URL 参数**：search 或 hash 里的 `hostname` 优先于同源和 127.0.0.1；`secret`、`label`、`disable*` 写进保存的后端；地址不可达或 secret 错误时停在设置页；与已保存后端相同时直接切换过去。
-- **URL 形态**：search 在 `#/setup`、`#/proxies` 前面，hash query 挂在 `#/proxies`、`#/` 上，路径带 `index.html`，参数分散在 search 和 hash 两边（hash 优先），URL 后端和同源 secret 都能读到。
-- **同源**：自动登录，同时可用时优先于 127.0.0.1；读取 `secret` 等参数；地址固定为页面自身的协议、主机和端口，`protocol`、`port` 参数不改变它；返回 401 时保留同源地址和已填的 secret，不回退。
-- **127.0.0.1:9090**：同源断开、返回 HTML 或无效 JSON 时自动登录；返回 401 或都不可用时停在默认表单。
-- **已保存后端**：有活动后端时直接进入，不做任何探测；有后端但没有活动后端时不自动登录。
-- **手动编辑**：探测过程中修改表单会取消自动登录，保留用户输入。
-
-每个场景通过后打印一行 `✓`；断言失败时以非零退出码结束。
-
-## 单独用假后端
-
-想用真浏览器手动点，可以只把假后端跑起来:
-
-```bash
-node test/mock-server.mjs --groups 150 --nodes 60 --conns 300 --port 9999
-```
-
-然后 `pnpm dev`,在面板里添加后端 `http://127.0.0.1:9999`(密码留空)。
-
-它实现了面板会用到的那部分 Clash API:`/version` `/configs` `/proxies` `/providers/proxies`
-`/rules`,测速端点,以及 `/connections` `/traffic` `/memory` 三个 WebSocket。
-另外有个 `/__mock/control`,`verify.mjs` 用它在运行时改测速端点的行为(固定延迟值、故意变慢),
-好采到「乐观写入」的中间态。
+行为和基准脚本在同一测试地址提供界面与 `/mihomo-api/`。测试控制端点 `/__mock/control` 可调整探测延迟，便于观察测速时的界面更新。
 
 ## 目录
 
@@ -120,7 +89,7 @@ test/
   bench.mjs          基准
   verify.mjs         行为冒烟
   collapse.mjs       折叠动画时序回归
-  setup.mjs          设置页登录与自动连接回归
+  managed-panel-navigation.mjs  单内核登录与页面交互回归
   mock-server.mjs    假的 mihomo 后端(也可单独跑)
   lib/
     harness.mjs      假后端 + 静态服务 + Chrome + 打开代理页,串成一件事

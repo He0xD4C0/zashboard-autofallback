@@ -38,6 +38,7 @@ const diagnostics = {
 }
 const mutations = []
 const jobPolls = []
+let coreStatus = 'running'
 let autoFallback = true
 let fallbackIntervalSeconds = 300
 let activeId = 'node-a'
@@ -70,6 +71,7 @@ async function handle(request, response) {
     return json(response, { error: 'Unauthorized' }, 401)
   }
   if (url.pathname.startsWith('/mihomo-api/')) {
+    if (coreStatus === 'stopped') return json(response, { error: 'Mihomo is stopped' }, 502)
     return forward(response, mihomo.url + request.url.slice('/mihomo-api'.length))
   }
   if (request.method === 'GET') {
@@ -80,7 +82,7 @@ async function handle(request, response) {
         const job = url.searchParams.get('job')
         const core = {
           ...revisions,
-          status: 'running',
+          status: coreStatus,
           autoFallback,
           current: 'v1.19.33',
           previous: null,
@@ -160,11 +162,12 @@ try {
   })
 
   async function expect(expression, message) {
-    assert.notEqual(
-      await waitFor(() => page.evaluate(expression), { timeout: 10000 }),
-      null,
-      message,
-    )
+    if ((await waitFor(() => page.evaluate(expression), { timeout: 10000 })) === null) {
+      const pageState = await page.evaluate(
+        `({ hash: location.hash, text: document.body.innerText.slice(0, 1000) })`,
+      )
+      assert.fail(`${message}\n${pageState.hash}\n${pageState.text}`)
+    }
   }
 
   async function click(expression, message) {
@@ -196,6 +199,14 @@ try {
     await page.click(...point)
   }
 
+  async function replaceInput(expression, value, message) {
+    await click(expression, message)
+    const controlA = { key: 'a', code: 'KeyA', modifiers: 2, windowsVirtualKeyCode: 65 }
+    await page.call('Input.dispatchKeyEvent', { ...controlA, type: 'keyDown' })
+    await page.call('Input.dispatchKeyEvent', { ...controlA, type: 'keyUp' })
+    await page.call('Input.insertText', { text: value })
+  }
+
   const byText = (selector, text, root = 'document') =>
     `[...(${root})?.querySelectorAll(${JSON.stringify(selector)}) || []].find(item => item.textContent.trim() === ${JSON.stringify(text)})`
   const query = (selector) => `document.querySelector(${JSON.stringify(selector)})`
@@ -211,23 +222,42 @@ try {
   const selected = (button) => `${button}?.getAttribute('aria-pressed') === 'true'`
   const desktopSettings = query('aside[aria-label="Page settings"]')
   const compactSettings = query('button[aria-label="Page settings"]')
+  const navigation = query('nav[aria-label="Navigation"]')
+  const navigationLink = (path, root = navigation) => within(root, `a[href="#${path}"]`)
+  const hasText = (root, text) => `(${root})?.innerText.includes(${JSON.stringify(text)})`
   const autoSwitch = (root = desktopSettings) => within(root, '[role="switch"]')
   const overviewToggle = (root = desktopSettings) =>
     within(byText('label', 'Split overview page', root), 'input[type="checkbox"]')
   const checkInterval = within(desktopSettings, 'input[type="number"]')
   const visible = (element) => `Boolean((${element})?.getClientRects().length)`
 
-  await page.goto(`${origin}/#/diagnostics`)
+  await page.goto(`${origin}/#/monitor/diagnostics`)
   const setupPassword = query('input[type="password"]')
+  const setupSubmit = byText('button', 'Sign in')
   await expect(
-    `location.hash.startsWith('#/setup') && Boolean(${setupPassword})`,
-    'Fresh direct link did not show setup',
+    `location.hash.startsWith('#/login') && (${setupPassword})?.autocomplete === 'current-password' && !document.querySelector('form input:not([type="password"])')`,
+    'Fresh direct link did not show password-only managed sign-in',
+  )
+  await click(query('button[aria-label="Show password"]'), 'Could not reveal the password input')
+  await expect(
+    `document.querySelector('input[name="password"]')?.type === 'text'`,
+    'Password visibility did not change',
+  )
+  await click(
+    query('button[aria-label="Hide password"]'),
+    'Could not hide the password input again',
   )
   await click(setupPassword, 'Could not focus the password input')
-  await page.call('Input.insertText', { text: password })
-  await click(byText('button', 'Submit'), 'Valid fixture password did not enable the setup form')
+  await page.call('Input.insertText', { text: 'wrong-fixture-password' })
+  await click(setupSubmit, 'Could not submit an invalid password')
   await expect(
-    `location.hash === '#/diagnostics' && Boolean(${diagnosticsHeading})`,
+    `location.hash.startsWith('#/login') && document.body.innerText.includes('Wrong password: the backend rejected the credentials.')`,
+    'The managed sign-in did not report the invalid password',
+  )
+  await replaceInput(setupPassword, password, 'Could not retry the password input')
+  await click(setupSubmit, 'Valid fixture password did not enable managed sign-in')
+  await expect(
+    `location.hash === '#/monitor/diagnostics' && Boolean(${diagnosticsHeading})`,
     'Setup did not return to the requested Diagnostics page',
   )
   await expect(
@@ -242,10 +272,13 @@ try {
     await page.evaluate(`Boolean(${within(desktopSettings, 'nav, a[href*="/settings"]')})`),
     false,
   )
+  for (const group of ['Monitoring', 'Traffic and rules', 'System']) {
+    await expect(hasText(navigation, group), `Desktop navigation did not show the ${group} group`)
+  }
 
   await click(query('nav a[aria-label="Proxies"]'), 'Could not reach Proxies from the sidebar')
   await expect(
-    `location.hash === '#/proxies' && Boolean(${pickerHeading})`,
+    `location.hash === '#/traffic/proxies' && Boolean(${pickerHeading})`,
     'Proxies did not show its node picker',
   )
   await expect(
@@ -273,7 +306,7 @@ try {
   )
   await click(exitLink, 'Could not reach Exits from the sidebar')
   await expect(
-    `location.hash === '#/exits' && Boolean(${runtimeGroup}) && !(${pickerHeading})`,
+    `location.hash === '#/traffic/exits' && Boolean(${runtimeGroup}) && !(${pickerHeading})`,
     'Exits did not show runtime groups separately from node selection',
   )
   await expect(
@@ -287,7 +320,7 @@ try {
   await expect(`Boolean(${runtimeProvider})`, 'Exits did not render its runtime proxy providers')
   await click(query('nav a[aria-label="Proxies"]'), 'Could not return from Exits to Proxies')
   await expect(
-    `location.hash === '#/proxies' && Boolean(${pickerHeading}) && !${runtimeProvider}`,
+    `location.hash === '#/traffic/proxies' && Boolean(${pickerHeading}) && !${runtimeProvider}`,
     'Runtime providers remained visible in the managed node picker',
   )
 
@@ -296,13 +329,13 @@ try {
     'Could not return to Diagnostics from the sidebar',
   )
   await expect(
-    `location.hash === '#/diagnostics' && Boolean(${diagnosticsHeading})`,
+    `location.hash === '#/monitor/diagnostics' && Boolean(${diagnosticsHeading})`,
     'Sidebar did not open Diagnostics',
   )
 
-  await page.goto(`${origin}/#/proxies`)
+  await page.goto(`${origin}/#/traffic/proxies`)
   await expect(
-    `location.hash === '#/proxies' && ${selected(fixtureA)} && (${autoSwitch()})?.checked`,
+    `location.hash === '#/traffic/proxies' && ${selected(fixtureA)} && (${autoSwitch()})?.checked`,
     'Direct Proxies link did not show the current card and persisted automatic mode',
   )
   await expect(
@@ -352,7 +385,7 @@ try {
   backgroundJob = true
   await page.reload()
   await expect(
-    `location.hash === '#/proxies' && ${selected(fixtureB)} && (${autoSwitch()})?.checked === false`,
+    `location.hash === '#/traffic/proxies' && ${selected(fixtureB)} && (${autoSwitch()})?.checked === false`,
     'Selected node and manual mode did not persist after reload',
   )
   assert.equal(mutations.length, 2, 'Reload should only read the saved selection')
@@ -375,22 +408,7 @@ try {
     `(${checkInterval})?.value === '300'`,
     'Right page settings did not show the fallback interval',
   )
-  await click(checkInterval, 'Could not focus the fallback interval')
-  await page.call('Input.dispatchKeyEvent', {
-    type: 'keyDown',
-    key: 'a',
-    code: 'KeyA',
-    modifiers: 2,
-    windowsVirtualKeyCode: 65,
-  })
-  await page.call('Input.dispatchKeyEvent', {
-    type: 'keyUp',
-    key: 'a',
-    code: 'KeyA',
-    modifiers: 2,
-    windowsVirtualKeyCode: 65,
-  })
-  await page.call('Input.insertText', { text: '420' })
+  await replaceInput(checkInterval, '420', 'Could not focus the fallback interval')
   await click(byText('button', 'Save', desktopSettings), 'Could not save the fallback interval')
   assert.notEqual(
     await waitFor(() => mutations.length === 4),
@@ -416,13 +434,19 @@ try {
     label: 'Legacy Panel',
   }
   const { identifier } = await page.call('Page.addScriptToEvaluateOnNewDocument', {
-    source: `localStorage.setItem('setup/api-list', ${JSON.stringify(JSON.stringify([legacyBackend]))});
+    source: `localStorage.removeItem('setup/local-credential');
+      localStorage.setItem('setup/api-list', ${JSON.stringify(JSON.stringify([legacyBackend]))});
       localStorage.setItem('setup/active-uuid', 'legacy-panel');`,
   })
   await page.reload()
   await expect(
-    `location.hash === '#/proxies' && ${selected(fixtureB)}`,
+    `location.hash === '#/traffic/proxies' && ${selected(fixtureB)}`,
     'Previously saved same-origin backend did not open the managed Proxies page',
+  )
+  assert.equal(
+    await page.evaluate(`JSON.parse(localStorage.getItem('setup/local-credential'))?.uuid`),
+    'legacy-panel',
+    'The migrated credential did not retain its local history identifier',
   )
   await page.call('Page.removeScriptToEvaluateOnNewDocument', { identifier })
   await click(
@@ -430,27 +454,27 @@ try {
     'Migrated profile lost Diagnostics navigation',
   )
   await expect(
-    `location.hash === '#/diagnostics' && document.querySelector('table')?.innerText.includes('Fixture A')`,
+    `location.hash === '#/monitor/diagnostics' && document.querySelector('table')?.innerText.includes('Fixture A')`,
     'Previously saved same-origin backend did not recover Diagnostics',
   )
 
   await click(
-    query('nav a[aria-label="Settings"]'),
+    navigationLink('/system/settings'),
     'Global settings went missing from the left sidebar',
   )
   await expect(
-    `location.hash.startsWith('#/settings')`,
+    `location.hash.startsWith('#/system/settings')`,
     'Left sidebar did not open global settings',
   )
   await page.goto(`${origin}/#/core#managed-nodes`)
   await expect(
-    `location.hash === '#/core#managed-nodes' && document.activeElement?.id === 'managed-nodes'`,
-    'Nested managed core node link no longer focused the node section',
+    `location.hash === '#/traffic/proxies' && ${selected(fixtureB)}`,
+    'Old Core node anchor did not open the Proxies page',
   )
 
   await click(query('nav a[aria-label="Diagnostics"]'), 'Could not return to Diagnostics')
   await expect(
-    `location.hash === '#/diagnostics' && Boolean(${overviewToggle()})`,
+    `location.hash === '#/monitor/diagnostics' && Boolean(${overviewToggle()})`,
     'The right rail did not update to the Diagnostics settings',
   )
   const wasSplit = await page.evaluate(`(${overviewToggle()}).checked`)
@@ -464,28 +488,211 @@ try {
 
   await page.goto(`${origin}/#/settings?section=overviewSettings`)
   await expect(
-    `location.hash === '#/diagnostics#diagnostics-overview' && Boolean(${overviewToggle()})`,
+    `location.hash === '#/monitor/diagnostics#diagnostics-overview' && Boolean(${overviewToggle()})`,
     'The previous Overview settings link did not reach its new location',
   )
+
+  const { identifier: expiredSeed } = await page.call('Page.addScriptToEvaluateOnNewDocument', {
+    source: `localStorage.setItem('setup/local-credential', JSON.stringify({
+      uuid: 'legacy-panel', password: 'expired-fixture-password'
+    }));`,
+  })
+  await page.goto(`${origin}/#/traffic/proxies`)
+  await expect(
+    `location.hash === '#/traffic/proxies' && ${selected(fixtureB)}`,
+    'Could not open Proxies before checking reauthentication',
+  )
+  await page.reload()
+  await expect(
+    `location.hash.startsWith('#/login') && Boolean(${setupPassword})`,
+    'Expired stored credentials did not return to the password form',
+  )
+  await page.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: expiredSeed })
+  await replaceInput(setupPassword, password, 'Could not enter the new password')
+  await click(setupSubmit, 'Could not sign in with the new password')
+  await expect(
+    `location.hash === '#/traffic/proxies' && ${selected(fixtureB)}`,
+    'Renewed credentials did not return to the requested Proxies page',
+  )
+  assert.equal(
+    await page.evaluate(`JSON.parse(localStorage.getItem('setup/local-credential'))?.uuid`),
+    'legacy-panel',
+    'The renewed credential did not retain its local history identifier',
+  )
+
+  // A previous standalone remote backend and legacy URL parameters both target another server.
+  const remoteBackend = {
+    ...legacyBackend,
+    uuid: 'remote-backend',
+    port: String(mihomo.port),
+    label: 'Remote backend',
+    password: 'remote-token',
+  }
+  const { identifier: remoteSeed } = await page.call('Page.addScriptToEvaluateOnNewDocument', {
+    source: `localStorage.removeItem('setup/local-credential');
+      localStorage.setItem('setup/api-list', ${JSON.stringify(JSON.stringify([remoteBackend]))});
+      localStorage.setItem('setup/active-uuid', 'remote-backend');`,
+  })
+  await page.goto(
+    `${origin}/?hostname=127.0.0.1&port=${mihomo.port}&password=remote-token#/monitor/diagnostics`,
+  )
+  await expect(
+    `location.hash.startsWith('#/login') && Boolean(${setupPassword}) && !document.querySelector('form input:not([type="password"])')`,
+    'A saved remote backend or legacy URL skipped the same-origin password form',
+  )
+  await page.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: remoteSeed })
+  await click(
+    setupPassword,
+    'Could not focus the password field after the remote backend was ignored',
+  )
+  await page.call('Input.insertText', { text: password })
+  await click(
+    setupSubmit,
+    'Could not sign in to the same-origin Panel after ignoring the remote backend',
+  )
+  await expect(
+    `location.hash === '#/monitor/diagnostics' && document.querySelector('table')?.innerText.includes('Fixture A')`,
+    'Managed sign-in did not use the same-origin Panel when a remote backend was supplied',
+  )
+
+  for (const [route, setting, staleSetting] of [
+    ['/monitor/connections', 'Hide connection regex', 'Split overview page'],
+    ['/monitor/logs', 'Log style', 'Hide connection regex'],
+    ['/traffic/rules', 'Rule style', 'Log style'],
+  ]) {
+    await click(navigationLink(route), `Could not open ${route} from desktop navigation`)
+    await expect(
+      `location.hash === ${JSON.stringify('#' + route)} && ${hasText(desktopSettings, setting)} && !${hasText(desktopSettings, staleSetting)}`,
+      `Right rail did not switch to the ${setting} controls on ${route}`,
+    )
+  }
+
+  const managedSection = (name) => query(`[aria-labelledby="managed-${name}-title"]`)
+  const managedRules = managedSection('local-rules')
+  const subscriptionGroups = managedSection('subscriptions')
+  await click(
+    query('a[href="#/traffic/rules/manage"]:not(nav a)'),
+    'Runtime Rules did not link to rule management',
+  )
+  await expect(
+    `location.hash === '#/traffic/rules/manage' && Boolean(${managedRules}) && !(${subscriptionGroups})`,
+    'Rule management did not expose its own editing controls separately from Subscriptions',
+  )
+  await click(
+    navigationLink('/traffic/subscriptions'),
+    'Subscriptions was missing from the left navigation',
+  )
+  await expect(
+    `location.hash === '#/traffic/subscriptions' && Boolean(${subscriptionGroups}) && !(${managedRules})`,
+    'Subscriptions did not have a dedicated editor',
+  )
+  await click(
+    navigationLink('/system/core'),
+    'Mihomo management was missing from the left navigation',
+  )
+  await expect(
+    `location.hash === '#/system/core' && Boolean(${byText('button', 'Restart core')}) && !(${managedRules}) && !(${subscriptionGroups})`,
+    'Mihomo lifecycle did not have a dedicated page',
+  )
+  await click(navigationLink('/system/network'), 'Network was missing from the left navigation')
+  await expect(
+    `location.hash === '#/system/network' && ${hasText('document.body', 'Mixed port')} && ${hasText(desktopSettings, 'Flush DNS cache')} && !${hasText(desktopSettings, 'Restart core')}`,
+    'The network page did not show local listening data and its own cache action',
+  )
+
+  await click(navigationLink('/system/settings'), 'Could not open application settings')
+  await replaceInput(
+    query('input[role="combobox"][placeholder="Search settings"]'),
+    'Proxy card size',
+    'Could not search application settings',
+  )
+  const proxyCardSizeResult = `[...document.querySelectorAll('[role="option"]')].find(option => option.innerText.includes('Proxy card size'))`
+  await click(proxyCardSizeResult, 'Settings search did not find the exit-specific option')
+  await expect(
+    `location.hash.startsWith('#/traffic/exits/preferences?setting=') && document.activeElement?.id.endsWith('.proxyCardSize')`,
+    'Application settings search did not open and focus the matching Exit preference',
+  )
+
+  for (const [base, preferencePath, control] of [
+    ['/traffic/exits', '/traffic/exits/preferences', 'Speedtest URL'],
+    ['/monitor/connections', '/monitor/connections/preferences', 'Source IP labels'],
+  ]) {
+    await click(navigationLink(base), `Could not open ${base}`)
+    await click(
+      navigationLink(preferencePath, 'document'),
+      `Could not open ${preferencePath} from its page`,
+    )
+    await expect(
+      `location.hash === ${JSON.stringify('#' + preferencePath)} && ${hasText('document.body', control)}`,
+      `${preferencePath} did not render the relevant preference controls`,
+    )
+  }
+
+  for (const [legacy, canonical] of [
+    ['/diagnostics', '/monitor/diagnostics'],
+    ['/connections', '/monitor/connections'],
+    ['/logs', '/monitor/logs'],
+    ['/exits', '/traffic/exits'],
+    ['/rules', '/traffic/rules'],
+    ['/proxies', '/traffic/proxies'],
+    ['/core', '/system/core'],
+    ['/core#managed-rules', '/traffic/rules/manage'],
+    ['/settings', '/system/settings'],
+    ['/settings?section=backendSettings', '/system/network'],
+    ['/settings?section=proxySettings', '/traffic/exits/preferences'],
+    ['/settings?section=connectionSettings', '/monitor/connections/preferences'],
+  ]) {
+    await page.goto(`${origin}/#${legacy}`)
+    await expect(
+      `location.hash.slice(1).split(/[?#]/)[0] === ${JSON.stringify(canonical)}`,
+      `Legacy ${legacy} did not redirect to ${canonical}`,
+    )
+  }
+  if (!wasSplit) {
+    await page.goto(`${origin}/#/overview`)
+    await expect(
+      `location.hash === '#/monitor/overview'`,
+      'Legacy Overview did not open the enabled Overview page',
+    )
+  }
   await page.close()
 
   page = await browser.newPage({ width: 390, height: 844, mobile: true })
   await page.call('Emulation.setEmulatedMedia', {
     features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
   })
-  await page.goto(`${origin}/#/diagnostics`)
+  await page.goto(`${origin}/#/monitor/diagnostics`)
   await expect(
     `${visible(compactSettings)} && !${visible(desktopSettings)}`,
     'Compact Diagnostics did not replace the right rail with its launcher',
   )
   await expect(
     `(() => {
-    const dock = document.querySelector('nav[aria-label="Navigation"]')
-    const labels = [...dock?.querySelectorAll('button') || []].map(button => button.getAttribute('aria-label') || button.textContent.trim())
-    const proxies = labels.indexOf('Proxies')
-    return proxies >= 0 && labels[proxies + 1] === 'Exits' && labels.includes('Diagnostics') && labels.includes('Settings')
+    const dock = ${navigation}
+    const links = [...dock?.querySelectorAll('a[href^="#/"]') || []].map(link => link.getAttribute('href'))
+    return links.join(' ') === '#/monitor/diagnostics #/monitor/connections #/traffic/proxies #/traffic/exits'
   })()`,
-    'Compact navigation did not keep Exits beside Proxies alongside Diagnostics and global settings',
+    'Compact navigation did not keep the four quick links in order',
+  )
+  await click(query('button[aria-label="All pages"]'), 'Could not open the compact navigation menu')
+  const compactNavigation = query('dialog[aria-label="All pages"][open]')
+  for (const group of ['Monitoring', 'Traffic and rules', 'System']) {
+    await expect(
+      hasText(compactNavigation, group),
+      `Compact navigation did not show the ${group} group`,
+    )
+  }
+  await click(
+    navigationLink('/monitor/logs', compactNavigation),
+    'Could not open Logs in the compact menu',
+  )
+  await expect(
+    `location.hash === '#/monitor/logs' && !${visible(compactNavigation)}`,
+    'The compact menu did not dismiss on navigation to Logs',
+  )
+  await click(
+    navigationLink('/monitor/diagnostics'),
+    'Could not return to Diagnostics from compact navigation',
   )
   await click(compactSettings, 'Could not open the compact page settings')
   const settingsDialog = query('dialog[aria-label="Page settings"][open]')
@@ -507,12 +714,9 @@ try {
     `document.activeElement === (${compactSettings})`,
     'Compact settings did not restore launcher focus',
   )
-  await click(
-    byText('nav[aria-label="Navigation"] button', 'Proxies'),
-    'Could not open compact Proxies',
-  )
+  await click(navigationLink('/traffic/proxies'), 'Could not open compact Proxies')
   await expect(
-    `location.hash === '#/proxies' && ${visible(fixtureB)}`,
+    `location.hash === '#/traffic/proxies' && ${visible(fixtureB)}`,
     'Compact Proxies did not show node cards',
   )
   await click(compactSettings, 'Could not reopen page settings for compact Proxies')
@@ -520,9 +724,28 @@ try {
     `(${autoSwitch(settingsDialog)})?.checked && !(${overviewToggle(settingsDialog)})`,
     'Compact Proxies did not show the current automatic mode or retained Diagnostics settings',
   )
+  await page.close()
+
+  coreStatus = 'stopped'
+  page = await browser.newPage()
+  await page.call('Page.addScriptToEvaluateOnNewDocument', {
+    source: "localStorage.removeItem('setup/local-credential');",
+  })
+  await page.goto(`${origin}/#/setup?returnTo=diagnostics`)
+  await expect(
+    `location.hash.startsWith('#/login') && Boolean(${setupPassword})`,
+    'Legacy setup did not open the password form',
+  )
+  await replaceInput(setupPassword, password, 'Could not enter the password with Mihomo stopped')
+  await click(setupSubmit, 'The stopped core prevented submitting the Panel sign-in form')
+  const startCore = byText('button', 'Start')
+  await expect(
+    `location.hash.startsWith('#/system/core') && !(${setupPassword}) && (${startCore})?.disabled === false`,
+    'The stopped core did not open authenticated start controls after a single sign-in',
+  )
 
   console.log(
-    'Managed Panel navigation, node cards, failover settings, and responsive page settings passed',
+    'Managed Panel sign-in, lifecycle access, node cards, and responsive page settings passed',
   )
 } finally {
   browser?.close()

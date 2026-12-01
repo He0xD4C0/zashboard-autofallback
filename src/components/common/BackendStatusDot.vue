@@ -19,12 +19,11 @@
 </template>
 
 <script setup lang="ts">
-import type { ReachabilityStatus } from '@/composables/use-backend-reachability'
 import { computed } from 'vue'
 
 const props = withDefaults(
   defineProps<{
-    status: ReachabilityStatus
+    status: 'idle' | 'checking' | 'online' | 'offline'
     latency?: number
     showLatency?: boolean
   }>(),

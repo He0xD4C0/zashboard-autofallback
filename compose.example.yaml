@@ -23,7 +23,6 @@ services:
         ipv4_address: ${MIHOMO_PANEL_IPV4:-}
     ports:
       - "0.0.0.0:${DEV_PANEL_PORT:-19091}:8080"
-      - "127.0.0.1:${DEV_API_PORT:-19090}:9091"
       - "127.0.0.1:${DEV_MIXED_PORT:-17897}:7897"
       - "${MIHOMO_DNS_BIND:-0.0.0.0}:${MIHOMO_DNS_PORT:-5353}:5353/tcp"
       - "${MIHOMO_DNS_BIND:-0.0.0.0}:${MIHOMO_DNS_PORT:-5353}:5353/udp"

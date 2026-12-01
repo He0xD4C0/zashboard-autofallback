@@ -1,5 +1,5 @@
 import { MIN_PROXY_CARD_WIDTH, PROXY_CARD_SIZE } from '@/constant'
-import type { Backend, BackendType } from '@/types'
+import type { Backend } from '@/types'
 import { useMediaQuery } from '@vueuse/core'
 import dayjs from 'dayjs'
 import prettyBytes, { type Options } from 'pretty-bytes'
@@ -117,65 +117,3 @@ export const getMinCardWidth = (size: PROXY_CARD_SIZE) => {
 }
 
 export const PROXIES_PARENT_CLASS = 'proxies-scrollable-parent'
-
-const getProtocolFromQuery = (query: URLSearchParams) => {
-  const protocol = query.get('protocol')
-
-  if (protocol === 'http' || protocol === 'https') {
-    return protocol
-  }
-  if (query.get('http')) {
-    return 'http'
-  }
-  if (query.get('https')) {
-    return 'https'
-  }
-
-  return window.location.protocol.replace(':', '')
-}
-
-const getUrlQuery = () => {
-  const query = new URLSearchParams(window.location.search)
-
-  new URLSearchParams(location.hash.match(/\?.*$/)?.[0]).forEach((value, key) =>
-    query.set(key, value),
-  )
-
-  return query
-}
-
-const getBackendFromQuery = (
-  query: URLSearchParams,
-  host: string,
-  port: string,
-): Omit<Backend, 'uuid'> => ({
-  type: (query.get('type') === 'dae' ? 'dae' : 'clash') as BackendType,
-  protocol: getProtocolFromQuery(query),
-  secondaryPath: query.get('secondaryPath') || '',
-  host,
-  port,
-  password: query.get('secret') || '',
-  label: query.get('label') || '',
-  disableUpgradeCore:
-    query.get('disableUpgradeCore') === '1' || query.get('disableUpgradeCore') === 'core',
-  disableTunMode: query.get('disableTunMode') === '1' || query.get('disableTunMode') === 'tun',
-})
-
-export const getBackendFromUrl = () => {
-  const query = getUrlQuery()
-
-  if (!query.has('hostname')) return null
-
-  return getBackendFromQuery(query, query.get('hostname') as string, query.get('port') as string)
-}
-
-export const getOriginBackend = () => {
-  const { protocol, hostname, port } = window.location
-
-  if (protocol !== 'http:' && protocol !== 'https:') return null
-
-  return {
-    ...getBackendFromQuery(getUrlQuery(), hostname, port || (protocol === 'https:' ? '443' : '80')),
-    protocol: protocol.slice(0, -1),
-  }
-}

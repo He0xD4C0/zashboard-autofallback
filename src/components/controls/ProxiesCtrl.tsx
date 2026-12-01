@@ -41,6 +41,7 @@ import {
 import { every } from 'lodash'
 import { computed, defineComponent, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { RouterLink } from 'vue-router'
 import CtrlsBar from '../common/CtrlsBar.vue'
 import SegmentedControl from '../common/SegmentedControl.vue'
 import SelectInput from '../common/SelectInput.vue'
@@ -366,6 +367,11 @@ export default defineComponent({
       return (
         <CtrlsBar solid={foldersUiVisible.value}>
           {content}
+          <div class="px-2 pb-2">
+            <RouterLink class="btn btn-ghost btn-sm min-h-11" to={{ name: ROUTE_NAME.exitPreferences }}>
+              {t('exitPreferences')}
+            </RouterLink>
+          </div>
           {pageSettings}
         </CtrlsBar>
       )

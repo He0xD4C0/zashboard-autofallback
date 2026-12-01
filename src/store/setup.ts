@@ -1,125 +1,57 @@
 import { useStorage } from '@/composables/use-storage'
-import { normalizeManagedBackend } from '@/helper/managed-core'
+import {
+  getLocalMihomoBackend,
+  isSameOriginMihomoBackend,
+  normalizeManagedBackend,
+} from '@/helper/managed-core'
 import type { Backend } from '@/types'
-import { isEqual, omit } from 'lodash'
+import { StorageSerializers } from '@vueuse/core'
 import { v4 as uuid } from 'uuid'
-import { computed, ref } from 'vue'
-import { sourceIPLabelList } from './settings'
+import { computed } from 'vue'
 
-type LegacyBackend = Omit<Partial<Backend>, 'type'> & { type?: string; singboxChannel?: unknown }
+type Credential = { uuid: string; password: string | null }
 
-const isLegacyBackend = (item: LegacyBackend) =>
-  !item.type || 'singboxChannel' in item || item.type === 'singbox'
+const credential = useStorage<Credential | null>('setup/local-credential', null, undefined, {
+  serializer: StorageSerializers.object,
+  flush: 'sync',
+})
 
-const migrateBackendList = (list: LegacyBackend[]): Backend[] =>
-  list
-    .filter((item) => item.type !== 'singbox')
-    .map((item) => ({ ...(omit(item, 'singboxChannel') as Backend), type: 'clash' }))
-
-export const backendList = useStorage<Backend[]>('setup/api-list', [])
-
-const savedBackends = backendList.value as LegacyBackend[]
-const readableBackends = savedBackends.some(isLegacyBackend)
-  ? migrateBackendList(savedBackends)
-  : backendList.value
-const normalizedBackends = readableBackends.map(normalizeManagedBackend)
-if (
-  readableBackends !== backendList.value ||
-  normalizedBackends.some((backend, index) => backend !== readableBackends[index])
-) {
-  backendList.value = normalizedBackends
-}
-
-export const activeUuid = useStorage<string>('setup/active-uuid', '')
-
-if (activeUuid.value && !backendList.value.some((item) => item.uuid === activeUuid.value)) {
-  activeUuid.value = ''
-}
-export const activeBackend = computed(() =>
-  backendList.value.find((backend) => backend.uuid === activeUuid.value),
-)
-
-export const setActiveBackend = (uuid: string) => {
-  activeUuid.value = uuid
-}
-
-export type BackendManagerView =
-  { mode: 'list' } | { mode: 'create' } | { mode: 'edit'; uuid: string }
-
-export const backendManagerView = ref<BackendManagerView | null>(null)
-
-export const openBackendManager = (view: BackendManagerView = { mode: 'list' }) => {
-  backendManagerView.value = view
-}
-
-export const closeBackendManager = () => {
-  backendManagerView.value = null
-}
-
-export const switchActiveBackend = (direction: 1 | -1) => {
-  if (backendList.value.length < 2) {
-    return null
+function migrateSavedBackend() {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem('setup/api-list') ?? '[]')
+    const previousId = localStorage.getItem('setup/active-uuid')
+    const sameOrigin = Array.isArray(parsed) ? parsed.filter((item): item is Backend => {
+      if (!item || typeof item.uuid !== 'string' || typeof item.password !== 'string' ||
+        (item.type && item.type !== 'clash')) return false
+      return isSameOriginMihomoBackend(normalizeManagedBackend({ ...item, type: 'clash' }))
+    }) : []
+    const local = sameOrigin.find((item) => item.uuid === previousId) ?? sameOrigin[0]
+    if (!credential.value && local) {
+      credential.value = { uuid: local.uuid, password: local.password }
+    }
+    localStorage.removeItem('setup/api-list')
+    localStorage.removeItem('setup/active-uuid')
+  } catch {
+    // A malformed or unavailable browser store must not prevent a new sign-in.
   }
-
-  const currentIndex = backendList.value.findIndex((backend) => backend.uuid === activeUuid.value)
-  const startIndex = currentIndex >= 0 ? currentIndex : 0
-  const nextIndex = (startIndex + direction + backendList.value.length) % backendList.value.length
-
-  const nextBackend = backendList.value[nextIndex]
-
-  if (!nextBackend) {
-    return null
-  }
-
-  setActiveBackend(nextBackend.uuid)
-  return nextBackend
 }
 
-export const addBackend = (backend: Omit<Backend, 'uuid'>) => {
-  const currentEnd = backendList.value.find((end) => {
-    return isEqual(omit(end, 'uuid'), backend)
-  })
+migrateSavedBackend()
 
-  if (currentEnd) {
-    setActiveBackend(currentEnd.uuid)
-    return currentEnd.uuid
-  }
+export const activeBackend = computed<Backend | undefined>(() => {
+  const saved = credential.value
+  if (!saved || typeof saved.uuid !== 'string' || typeof saved.password !== 'string') return undefined
+  return { ...getLocalMihomoBackend(saved.password), uuid: saved.uuid }
+})
+export const activeUuid = computed(() => activeBackend.value?.uuid ?? '')
 
-  const id = uuid()
-
-  backendList.value.push({
-    ...backend,
-    uuid: id,
-  })
-  setActiveBackend(id)
+export function signInToLocalCore(password: string) {
+  const previousId = credential.value?.uuid
+  const id = typeof previousId === 'string' && previousId ? previousId : uuid()
+  credential.value = { uuid: id, password }
   return id
 }
 
-export const updateBackend = (uuid: string, backend: Omit<Backend, 'uuid'>) => {
-  const index = backendList.value.findIndex((end) => end.uuid === uuid)
-  if (index !== -1) {
-    backendList.value[index] = {
-      ...backend,
-      uuid,
-    }
-  }
-}
-
-export const removeBackend = (uuid: string) => {
-  const wasActive = activeUuid.value === uuid
-
-  backendList.value = backendList.value.filter((end) => end.uuid !== uuid)
-
-  if (wasActive) {
-    setActiveBackend(backendList.value[0]?.uuid ?? '')
-  }
-
-  sourceIPLabelList.value.forEach((label) => {
-    if (label.scope && label.scope.includes(uuid)) {
-      label.scope = label.scope.filter((scope) => scope !== uuid)
-      if (!label.scope.length) {
-        delete label.scope
-      }
-    }
-  })
+export function clearLocalCredential() {
+  if (credential.value) credential.value = { ...credential.value, password: null }
 }

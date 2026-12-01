@@ -14,16 +14,26 @@ import type { InjectionKey, ShallowRef } from 'vue'
 
 export const pageSettingsTarget: InjectionKey<Readonly<ShallowRef<HTMLElement | null>>> =
   Symbol('pageSettingsTarget')
+export const registerPageSettings: InjectionKey<(routeName: string) => () => void> =
+  Symbol('registerPageSettings')
 </script>
 
 <script setup lang="ts">
-import { inject } from 'vue'
+import { inject, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
-defineProps<{ routeName: string }>()
+const props = defineProps<{ routeName: string }>()
 
 const route = useRoute()
 const target = inject(pageSettingsTarget)
+const register = inject(registerPageSettings)
+if (register) {
+  watch(
+    () => props.routeName,
+    (name, _, onCleanup) => onCleanup(register(name)),
+    { immediate: true },
+  )
+}
 </script>
 
 <style>
