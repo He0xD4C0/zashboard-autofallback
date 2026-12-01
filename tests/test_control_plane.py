@@ -5,15 +5,26 @@ import tempfile
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 
-from panel import control_plane, managed_nodes, subscriptions
+from panel import control_plane, managed_nodes, runtime, subscriptions
 
 
 def proxy(name, port):
     return {"name": name, "type": "socks5", "server": "127.0.0.1", "port": port}
+
+
+class RuntimeReadinessTests(unittest.TestCase):
+    def test_wait_ready_retries_while_rule_providers_are_null(self):
+        core = Mock()
+        core.poll.return_value = None
+        version = {"version": "v1.19.33"}
+        responses = [version, {"providers": None}, version, {"providers": {"mainland": {"ruleCount": 1}}}]
+        with patch.object(runtime, "controller", side_effect=responses) as read, patch.object(runtime.time, "sleep"):
+            runtime.wait_ready(core, expected_rules=["mainland"], timeout=1)
+        self.assertEqual(read.call_count, 4)
 
 
 class ControlPlaneTests(unittest.TestCase):

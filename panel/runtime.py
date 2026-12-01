@@ -62,7 +62,7 @@ def wait_ready(process, api=API, *, expected_rules=(), timeout=20, secret=None):
             if controller("/version", api, 1, secret=secret).get("version"):
                 if not expected_rules:
                     return
-                body = controller("/providers/rules", api, 1, secret=secret)["providers"]
+                body = controller("/providers/rules", api, 1, secret=secret)["providers"] or {}
                 if all((body.get(name) or {}).get("ruleCount", 0) > 0 for name in expected_rules):
                     return
         except (OSError, ValueError, KeyError, TypeError):
