@@ -161,6 +161,29 @@ class ControlPlaneTests(unittest.TestCase):
         self.assertEqual(loaded, [updated["rules"], previous["rules"]])
         self.assertEqual(self.config(), previous)
 
+    def test_failed_refresh_does_not_promote_the_rejected_source_snapshots(self):
+        self.migrate()
+        cached_official = self.panel.official_path.read_bytes()
+        previous = control_plane.managed_store.source_cache(
+            self.panel.cache, self.panel.state["published"]["subscriptions"][0]["sources"][0],
+        )
+        previous.write_bytes(self.saved_subscription.read_bytes())
+        cached_subscription = previous.read_bytes()
+
+        def download(entry, path, **options):
+            document = {"proxies": [self.first, self.backup, proxy("new", 1083)]}
+            path.write_text(yaml.safe_dump(document))
+            return document
+
+        with patch.object(control_plane.subscriptions, "download", side_effect=download), \
+                patch.object(control_plane.managed_rules, "fetch_official", return_value={**self.official, "revision": "b" * 40}), \
+                patch.object(control_plane.reload, "reload", return_value=0), \
+                patch.object(self.panel, "_verify_live", side_effect=RuntimeError("candidate failed")):
+            with self.assertRaisesRegex(RuntimeError, "candidate failed"):
+                self.panel.activate("fake-binary")
+        self.assertEqual(self.panel.official_path.read_bytes(), cached_official)
+        self.assertEqual(previous.read_bytes(), cached_subscription)
+
     def test_restart_recovers_an_interruption_between_the_two_artifacts(self):
         active = self.migrate()
         before = (self.main_path.read_bytes(), self.probe_path.read_bytes(), self.panel.state_path.read_bytes())

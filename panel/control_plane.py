@@ -2,6 +2,7 @@
 
 import fcntl
 import ipaddress
+import logging
 import os
 import secrets
 import tempfile
@@ -17,6 +18,8 @@ import yaml
 from panel import jobs, make_probe_config, managed_nodes, managed_rules, managed_store, merge, rulesets, score, subscriptions
 from panel.runtime import API, ARTIFACTS, CACHE, CONFIG, DATA, PROBE_CONFIG, PROBE_DIR, RUNTIME, atomic_copy, controller
 from tools import reload, rules
+
+LOG = logging.getLogger(__name__)
 
 
 def outside_mainland(networks):
@@ -351,13 +354,17 @@ class ManagedControl:
                 next_state["activeRevision"] = state["revision"]
             if initial:
                 next_state["preferredId"] = chosen.id if os.environ.get("PANEL_MIGRATION_ACTIVE") else None
-            managed_store.write(self.official_path, official)
-            for source, destination in (*staged, *staged_rules):
-                atomic_copy(source, destination)
+            official_candidate = scratch / self.official_path.name
+            managed_store.write(official_candidate, official)
             with self.lock:
                 if self.state is not state:
                     raise RuntimeError("Panel settings changed while preparing the candidate configuration")
                 self._publish(candidate, private, config, next_state, live=not initial)
+                for source, destination in [(official_candidate, self.official_path), *staged, *staged_rules]:
+                    try:
+                        atomic_copy(source, destination)
+                    except OSError:
+                        LOG.warning("Routing was published; retaining the prior cache for %s", destination.name)
 
     def nodes(self, auto_fallback):
         with self.lock:

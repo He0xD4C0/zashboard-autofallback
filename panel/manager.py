@@ -158,6 +158,8 @@ class CoreManager:
         with self.lock:
             if self.settings["autoFallback"] == enabled:
                 return
+            if self.managed and self.active and self.jobs[self.active].action in {"managed-select", "managed-probe", "watchdog"}:
+                raise RuntimeError("wait for the current node selection or health check")
             if enabled and self.phase == "running" and not self.managed:
                 self.clear_exit_pin()
             settings = {**self.settings, "autoFallback": enabled}
