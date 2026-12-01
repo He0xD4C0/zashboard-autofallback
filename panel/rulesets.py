@@ -221,6 +221,24 @@ def recover():
         JOURNAL.unlink()
 
 
+def stage_provider_refresh(config_path, candidate):
+    config = rules.read_config(config_path)
+    installed = config.get("rule-providers") or {}
+    if not installed:
+        return False
+    sources = rules.read_config(ACTIVE).get("rule-providers") or {}
+    remote = {
+        name: sources[name] for name in rules.required_rules(config) & sources.keys()
+        if sources[name].get("type") == "http"
+    }
+    if not remote:
+        return False
+    config["rule-providers"] = {**installed, **remote}
+    rules.atomic_text(candidate, encode(config))
+    rules.prepare(candidate, CACHE, fetch=fetch_provider, allow_stale=False)
+    return rules.read_config(candidate)["rule-providers"] != installed
+
+
 def stage_update(scratch, url):
     remote = scratch / "download.yaml"
     installed = editable_document()
@@ -228,6 +246,10 @@ def stage_update(scratch, url):
     current = installed.get("rule-providers") or {}
     get(url, remote, MANIFEST_LIMIT)
     doc = sanitize_document(remote, url, local, current)
+    for name, spec in doc["rule-providers"].items():
+        exclusions = current.get(name, {}).get("exclude-domain-suffixes")
+        if exclusions and spec["behavior"] == "domain" and spec["format"] == "mrs":
+            spec["exclude-domain-suffixes"] = exclusions
     doc["local-rules"] = local
     return stage_manifest(scratch, doc, refresh_providers=True)
 

@@ -17,11 +17,13 @@ import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, quote, urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
 
-from panel import releases, rulesets, subscriptions
+from panel import merge, releases, rulesets, subscription_preview, subscriptions
 from panel.runtime import (
-    ARTIFACTS, CACHE, CONFIG, DATA, DIAGNOSTICS, MANAGER_PORT, PROBE_CONFIG, PROBE_DIR,
+    API, ARTIFACTS, CACHE, CONFIG, DATA, DIAGNOSTICS, MANAGER_PORT, PROBE_CONFIG, PROBE_DIR,
     RUNTIME, atomic_copy, kernel, terminate, wait_ready,
 )
 from tools.rules import atomic_text, read_config, required_rules
@@ -57,11 +59,20 @@ class CoreManager:
         self.secret = os.environ["MIHOMO_SECRET"]
         if not self.secret:
             raise ValueError("MIHOMO_SECRET must be set")
+        merge.seed_startup_template(DATA)
+        self.settings_file = DATA / "panel/settings.json"
+        if not self.settings_file.exists():
+            atomic_text(self.settings_file, json.dumps({"autoFallback": True}))
+        settings = json.loads(self.settings_file.read_text())
+        if not isinstance(settings, dict) or type(settings.get("autoFallback")) is not bool:
+            raise ValueError("Panel settings must contain an autoFallback boolean")
+        self.settings = settings
         self.initial = os.environ.get("MIHOMO_INITIAL_VERSION", "v1.19.33")
         self.core = None
         self.phase = "stopped" if self.state["desired"] == "stopped" else "starting"
         self.message = ""
         self.lock = threading.RLock()
+        self.preview_lock = threading.Lock()
         self.shutting_down = threading.Event()
         self.jobs = {}
         self.active = None
@@ -102,7 +113,8 @@ class CoreManager:
 
     def snapshot(self, identifier=None):
         with self.lock:
-            result = {**self.state, "status": self.phase, "message": self.message, "busy": self.active is not None}
+            result = {**self.state, "status": self.phase, "message": self.message,
+                      "busy": self.active is not None, "autoFallback": self.settings["autoFallback"]}
             if identifier is not None:
                 job = self.jobs.get(identifier)
                 if job is None:
@@ -110,6 +122,45 @@ class CoreManager:
                 result["job"] = {"id": identifier, "action": job.action, "status": job.status,
                                  "message": job.message}
             return result
+
+    def selection_request(self, path, method, body=None, origin=None):
+        headers = {"Authorization": f"Bearer {self.secret}", "Content-Type": "application/json"}
+        if origin:
+            headers["Origin"] = origin
+        request = Request(API + path, data=body, headers=headers, method=method)
+        opener = build_opener(ProxyHandler({}))
+        with (RUNTIME / ".controller.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError("Mihomo is reloading its configuration") from exc
+            try:
+                response = opener.open(request, timeout=10)
+            except HTTPError as exc:
+                response = exc
+            with response:
+                return response.code, response.headers, response.read()
+
+    def clear_exit_pin(self):
+        code, _, _ = self.selection_request("/proxies/" + quote(merge.EXIT_GROUP, safe=""), "DELETE")
+        if code != 204:
+            raise RuntimeError(f"could not clear the fixed exit (HTTP {code})")
+
+    def set_auto_fallback(self, enabled):
+        with self.lock:
+            if self.settings["autoFallback"] == enabled:
+                return
+            if enabled and self.phase == "running":
+                self.clear_exit_pin()
+            settings = {**self.settings, "autoFallback": enabled}
+            atomic_text(self.settings_file, json.dumps(settings))
+            self.settings = settings
+
+    def manual_selection(self, path, method, body, origin):
+        with self.lock:
+            if self.settings["autoFallback"]:
+                raise RuntimeError("manual selection is locked while automatic fallback is enabled")
+            return self.selection_request(path, method, body, origin)
 
     def submit(self, action, version="", skip_score=False, url="", local_rules=None):
         if action == "upgrade" and (not isinstance(version, str) or not releases.TAG.fullmatch(version)):
@@ -142,6 +193,22 @@ class CoreManager:
     def subscription_status(self):
         with self.lock:
             return subscriptions.listing(self.subscription_pool, self.subscription_cache)
+
+    def preview_subscription(self, body):
+        with self.lock:
+            entry = subscriptions.preview_entry(self.subscription_pool, body)
+            version = self.state["current"]
+            if not version:
+                raise RuntimeError("Mihomo has no installed version")
+            if self.shutting_down.is_set():
+                raise RuntimeError("Panel is shutting down")
+            cache = self.subscription_cache / subscriptions.cache_key(entry) if "url" not in body else None
+        if not self.preview_lock.acquire(blocking=False):
+            raise RuntimeError("another subscription preview is running")
+        try:
+            return subscription_preview.preview(entry, cache, releases.executable(version))
+        finally:
+            self.preview_lock.release()
 
     def update_subscriptions(self, body):
         with self.lock:
@@ -272,18 +339,20 @@ class CoreManager:
             self.core = core
         try:
             wait_ready(core, expected_rules=expected)
-            if self.shutting_down.is_set():
-                raise RuntimeError("Panel is shutting down")
+            with self.lock:
+                if self.shutting_down.is_set():
+                    raise RuntimeError("Panel is shutting down")
+                if self.settings["autoFallback"]:
+                    self.clear_exit_pin()
+                self.phase = "running"
+                self.retry = 0
+                self.next_refresh = time.monotonic() + min(30, self.refresh_interval)
+                self.next_watchdog = time.monotonic() + min(30, self.watchdog_interval)
         except Exception:
             terminate(core)
             with self.lock:
                 self.core = None
             raise
-        with self.lock:
-            self.phase = "running"
-            self.retry = 0
-            self.next_refresh = time.monotonic() + min(30, self.refresh_interval)
-            self.next_watchdog = time.monotonic() + min(30, self.watchdog_interval)
         LOG.info("Mihomo %s is ready", version)
 
     def start(self):
@@ -407,13 +476,21 @@ class Handler(BaseHTTPRequestHandler):
     def send_json(self, status, content):
         self.send_bytes(status, json.dumps(content).encode())
 
-    def send_bytes(self, status, content):
+    def send_bytes(self, status, content, upstream=None):
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        if upstream:
+            for name in ("Content-Type", "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials",
+                         "Access-Control-Expose-Headers", "Vary"):
+                if name in upstream:
+                    self.send_header(name, upstream[name])
+        elif status != 204:
+            self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(content)))
+        if status != 204:
+            self.send_header("Content-Length", str(len(content)))
         self.end_headers()
-        self.wfile.write(content)
+        if content:
+            self.wfile.write(content)
 
     def authenticated(self):
         header = self.headers.get("Authorization", "").encode()
@@ -469,11 +546,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlsplit(self.path).path
         subscription_request = path == "/autofallback/subscriptions"
+        preview_request = False
+        policy_request = path == "/autofallback/policy"
         actions = {
             "/autofallback/core": PUBLIC, "/internal/tasks": TASKS,
-            "/autofallback/subscriptions": subscriptions.MUTATIONS,
+            "/autofallback/subscriptions": subscriptions.MUTATIONS | {"preview"},
         }.get(path)
-        if actions is None:
+        if actions is None and not policy_request:
             self.send_json(404, {"error": "not found"})
             return
         if not self.authenticated():
@@ -491,9 +570,18 @@ class Handler(BaseHTTPRequestHandler):
             if not 1 <= size <= limit or self.headers.get_content_type() != "application/json":
                 raise ValueError("expected a small JSON request")
             body = json.loads(self.rfile.read(size))
+            if policy_request:
+                if not isinstance(body, dict) or type(body.get("autoFallback")) is not bool:
+                    raise ValueError("autoFallback must be a boolean")
+                self.server.core.set_auto_fallback(body["autoFallback"])
+                self.send_json(200, {"autoFallback": body["autoFallback"]})
+                return
             if not isinstance(body, dict) or not isinstance(body.get("action"), str) or body["action"] not in actions:
                 raise ValueError("unknown Panel action")
-            if subscription_request:
+            preview_request = subscription_request and body["action"] == "preview"
+            if preview_request:
+                result = self.server.core.preview_subscription(body)
+            elif subscription_request:
                 identifier = self.server.core.update_subscriptions(body)
             else:
                 identifier = self.server.core.submit(
@@ -505,9 +593,48 @@ class Handler(BaseHTTPRequestHandler):
         except RuntimeError as exc:
             self.send_json(409, {"error": str(exc)})
         except OSError:
-            self.send_json(500, {"error": "could not save subscription pool"})
+            if policy_request:
+                error = "could not update Panel settings"
+            elif preview_request:
+                error = "could not run the subscription preview"
+            else:
+                error = "could not save subscription pool"
+            self.send_json(500, {"error": error})
         else:
-            self.send_json(202 if identifier else 200, {"job": identifier})
+            if preview_request:
+                self.send_json(200, result)
+            else:
+                self.send_json(202 if identifier else 200, {"job": identifier})
+
+    def do_selection(self):
+        path = urlsplit(self.path).path
+        route = path.rstrip("/")
+        if not route.startswith("/proxies/") or "/" in route[len("/proxies/"):]:
+            self.send_json(404, {"error": "not found"})
+            return
+        if not self.authenticated():
+            return
+        try:
+            body = None
+            if self.command == "PUT":
+                size = int(self.headers.get("Content-Length", 0))
+                if not 1 <= size <= 8192:
+                    raise ValueError("expected a small selection request")
+                body = self.rfile.read(size)
+            status, headers, response = self.server.core.manual_selection(
+                path, self.command, body, self.headers.get("Origin"),
+            )
+        except ValueError as exc:
+            self.send_json(400, {"error": str(exc)})
+        except RuntimeError as exc:
+            self.send_json(409, {"error": str(exc)})
+        except OSError:
+            self.send_json(502, {"error": "could not reach the managed Mihomo controller"})
+        else:
+            self.send_bytes(status, response, headers)
+
+    do_PUT = do_selection
+    do_DELETE = do_selection
 
 
 def main():

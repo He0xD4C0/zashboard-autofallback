@@ -16,10 +16,38 @@ from unittest.mock import patch
 
 import yaml
 
-from panel import jobs, manager, merge, subscriptions
+from panel import jobs, manager, merge, subscription_preview, subscriptions
 
 
 class SubscriptionVolumeTests(unittest.TestCase):
+    def test_preview_only_resolves_safe_dialer_dependencies(self):
+        aliases = {"first": "preview-0", "second": "preview-1"}
+        proxies = [{"name": name, "dialer-proxy": dialer} for name, dialer in (
+            ("preview-0", "second"), ("preview-1", "first"),
+            ("preview-2", subscription_preview.GROUP), ("preview-3", "DIRECT"),
+        )]
+        subscription_preview.resolve_dialers(proxies, aliases)
+        self.assertEqual([proxy["dialer-proxy"] for proxy in proxies],
+                         ["REJECT", "preview-0", "REJECT", "DIRECT"])
+
+    def test_preview_uses_last_download_and_keeps_duplicate_display_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            entry = {"name": "example", "url": "https://example.test/sub?token=hidden"}
+            saved = Path(tmp) / subscriptions.cache_key(entry)
+            saved.write_text(yaml.safe_dump({"proxies": [
+                {"name": "节点 / 01", "type": "http"},
+                {"name": "节点 / 01", "type": "socks5", "dialer-proxy": "节点 / 01"},
+                {"name": "剩余流量 10 GB", "type": "http"},
+            ]}))
+            with (patch.object(subscriptions, "download", return_value=None),
+                  patch.object(subscription_preview, "test_nodes", return_value={"preview-node-0": 123}) as test):
+                result = subscription_preview.preview(entry, saved, "mihomo")
+            self.assertEqual(result, {"name": "example", "source": "cache", "nodes": [
+                {"name": "节点 / 01", "type": "http", "delayMs": 123},
+                {"name": "节点 / 01", "type": "socks5", "delayMs": None},
+            ]})
+            self.assertEqual(test.call_args.args[-1][1]["dialer-proxy"], "preview-node-0")
+
     def test_disabled_source_keeps_the_last_download_without_contributing_nodes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -121,7 +149,8 @@ class SubscriptionApiTests(unittest.TestCase):
                     return response.status, json.load(response)
 
             try:
-                for body in (None, {"action": "delete", "name": "example"}):
+                for body in (None, {"action": "delete", "name": "example"},
+                             {"action": "preview", "name": "example"}):
                     with self.assertRaises(urllib.error.HTTPError) as unauthorized:
                         request(body, authorized=False)
                     self.assertEqual(unauthorized.exception.code, 401)
@@ -139,6 +168,31 @@ class SubscriptionApiTests(unittest.TestCase):
                 pool = server.core.subscription_pool
                 self.assertIn("token=hidden", pool.read_text())
                 self.assertEqual(stat.S_IMODE(pool.stat().st_mode), 0o600)
+                replacement = {"action": "edit", "name": "example", "url": "https://example.net/sub?token=other"}
+                with patch.object(server.core, "submit", return_value="refresh-job") as submit:
+                    self.assertEqual(request(replacement), (202, {"job": "refresh-job"}))
+                    submit.assert_called_once_with("refresh", skip_score=True)
+                self.assertIn("token=other", pool.read_text())
+                self.assertNotIn("token=hidden", pool.read_text())
+                _, data = request()
+                self.assertEqual(data["subscriptions"], [
+                    {"name": "example", "enabled": True, "host": "example.net", "cached": False},
+                ])
+                self.assertNotIn("token=other", json.dumps(data))
+
+                server.core.phase = "stopped"
+                server.core.state["current"] = "v1.19.33"
+                result = {"name": "example", "source": "fresh", "nodes": []}
+                saved = server.core.subscription_cache / subscriptions.cache_key(replacement)
+                with patch.object(subscription_preview, "preview", return_value=result) as preview:
+                    self.assertEqual(request({"action": "preview", "name": "example"}), (200, result))
+                    self.assertEqual(preview.call_args.args[:2], (
+                        {"name": "example", "url": replacement["url"], "enabled": True}, saved,
+                    ))
+                    draft = "https://draft.test/sub"
+                    self.assertEqual(request({"action": "preview", "name": "example", "url": draft}), (200, result))
+                    self.assertEqual(preview.call_args.args[:2], ({"name": "example", "url": draft}, None))
+                self.assertNotIn(draft, pool.read_text())
                 with self.assertRaises(urllib.error.HTTPError) as unsupported:
                     request({"action": "add", "name": "file", "url": "file:///data/secrets/private"})
                 self.assertEqual(unsupported.exception.code, 400)

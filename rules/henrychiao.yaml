@@ -1,13 +1,18 @@
 # 规则层快照：来源 HenryChiao/MIHOMO_YAMLS，只取 rule-providers 与 rules。
 # 上游是整套配置模板（54 个策略组 + 43 个 rule-providers + 45 条规则），
 # 这里**只保留规则层**：组结构、DNS、端口、TUN 等一律不用，见 rules/SOURCE.md。
-# 目标组名保持上游原样（国外流量/国内流量/兜底流量/直接连接/REJECT…），
-# 由 panel/merge.py 的 TARGET_MAP 映射到本项目的 出口/DIRECT/REJECT。
+# 上游目标组由 panel/merge.py 映射到本项目的 出口/DIRECT/REJECT。
+# 游戏分流规则由本项目维护，见 rules/SOURCE.md。
 # 更新方式：首次启动复制到数据卷。部署后的更新从面板执行。
 rules:
 - RULE-SET,Tracking,REJECT
 - RULE-SET,AWAvenueAds,REJECT
 - RULE-SET,Advertising,REJECT
+- RULE-SET,Games,DIRECT
+# Gaijin 已核实的地址，仅匹配官方列出的游戏 UDP 端口。
+- AND,((NETWORK,UDP),(DST-PORT,16172/3478-3480/20000-30000),(OR,((IP-CIDR,185.106.204.0/22,no-resolve),(IP-CIDR,78.138.44.0/24,no-resolve),(IP-CIDR,91.225.125.0/24,no-resolve),(IP-CIDR,89.149.224.35/32,no-resolve)))),DIRECT
+# 2026-11-27 掉线前观察到的第三方托管端点。
+- AND,((NETWORK,UDP),(DST-PORT,20017),(IP-CIDR,50.115.13.72/32,no-resolve)),DIRECT
 - AND,((DST-PORT,443),(NETWORK,UDP)),REJECT
 - RULE-SET,LocationDKS,抖快书定位
 - RULE-SET,Private,直接连接
@@ -25,7 +30,6 @@ rules:
 - RULE-SET,SocialMedia,社交平台
 - RULE-SET,NewsMedia,新闻媒体
 - DOMAIN-SUFFIX,steamserver.net,DIRECT
-- RULE-SET,Games,游戏平台
 - RULE-SET,Crypto,货币平台
 - RULE-SET,Emby,Emby服
 - RULE-SET,Netflix,奈飞视频
@@ -69,6 +73,7 @@ rule-providers:
     format: mrs
     interval: 86400
     url: https://github.com/666OS/rules/raw/release/mihomo/domain/Direct.mrs
+    exclude-domain-suffixes: [www.gstatic.com, connectivitycheck.gstatic.com]
   LocationDKS:
     type: http
     behavior: domain

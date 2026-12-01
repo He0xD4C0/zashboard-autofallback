@@ -9,8 +9,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.parse
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,7 +18,7 @@ import yaml
 from panel import make_probe_config, merge, rulesets, subscriptions
 from panel.runtime import (
     API, ARTIFACTS, CACHE, CONFIG, DATA, PROBE_API, PROBE_CONFIG, PROBE_DIR, ROOT, RUNTIME,
-    atomic_copy, controller, kernel, terminate, wait_ready,
+    atomic_copy, kernel, terminate, wait_ready,
 )
 from tools import reload, rules, validate
 
@@ -127,40 +125,6 @@ def reload_config(candidate):
         install_config(candidate)
 
 
-def warm():
-    def probe(node, query):
-        name = urllib.parse.quote(node, safe="")
-        try:
-            controller(f"/proxies/{name}/delay?{query}", timeout=8)
-        except (OSError, ValueError):
-            return False
-        return True
-
-    for group in rules.read_config(CONFIG).get("proxy-groups") or []:
-        if group["type"] not in ("fallback", "url-test", "load-balance"):
-            continue
-        name = urllib.parse.quote(group["name"], safe="")
-        try:
-            state = controller(f"/proxies/{name}")
-        except (OSError, ValueError):
-            print(f"Group probe unavailable: {group['name']}", file=sys.stderr)
-            continue
-        query = urllib.parse.urlencode({
-            "url": state.get("testUrl") or group.get("url") or "http://www.gstatic.com/generate_204",
-            "expected": state.get("expectedStatus") or group.get("expected-status") or "*",
-            "timeout": 6000,
-        })
-        nodes = dict.fromkeys(state.get("all") or [])
-        nodes.pop("REJECT", None)
-        if not nodes:
-            continue
-        # The group delay endpoint clears the fixed selection, including the watchdog's pin.
-        with ThreadPoolExecutor(max_workers=16) as workers:
-            results = list(workers.map(lambda node: probe(node, query), nodes))
-        if not any(results):
-            print(f"Group probe unavailable: {group['name']}", file=sys.stderr)
-
-
 def archive(path, name):
     directory = DATA / "archive"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
@@ -173,8 +137,8 @@ def archive(path, name):
         expired.unlink()
 
 
-def script(path, *args, env=None):
-    return subprocess.run([sys.executable, str(ROOT / path), *map(str, args)], check=False, env=env).returncode
+def script(path, *args):
+    return subprocess.run([sys.executable, str(ROOT / path), *map(str, args)], check=False).returncode
 
 
 def score():
@@ -208,12 +172,19 @@ def refresh(scratch, skip_score):
     sources, degraded = stage_sources(scratch)
     merge.main(str(candidate), sources)
     prepare_main(candidate)
+    refreshed = scratch / "refreshed-providers.yaml"
+    try:
+        if rulesets.stage_provider_refresh(candidate, refreshed):
+            check(refreshed, CACHE)
+            os.replace(refreshed, candidate)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, yaml.YAMLError) as exc:
+        print(f"Rule provider refresh unavailable; keeping verified rules: {exc}", file=sys.stderr)
+        degraded = True
     build_probe(candidate, probe)
     reload_config(candidate)
     atomic_copy(probe, PROBE_CONFIG)
     rulesets.pin_installed(candidate)
     save_subscriptions(scratch)
-    warm()
     if skip_score or (not sources and not rules.read_config(candidate).get("proxies")):
         return degraded
     if os.environ.get("PURITY_ENABLED", "1") == "1":
@@ -226,7 +197,6 @@ def refresh(scratch, skip_score):
     merge.main(str(candidate), sources)
     prepare_main(candidate)
     reload_config(candidate)
-    warm()
     return degraded
 
 
@@ -268,8 +238,7 @@ def main():
             elif operation == "purity":
                 purity()
             elif operation == "watchdog":
-                env = {**os.environ, "MIHOMO_CONTROLLER_LOCK": str(RUNTIME / ".controller.lock")}
-                if script("tools/watchdog.py", env=env):
+                if script("tools/watchdog.py"):
                     raise RuntimeError("watchdog failed")
             elif operation in {"rules", "local-rules"}:
                 if operation == "rules":

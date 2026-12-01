@@ -16,7 +16,7 @@ from panel.merge import _load_source
 from tools.rules import atomic_text
 
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
-MUTATIONS = {"add", "delete", "enable", "disable", "apply"}
+MUTATIONS = {"add", "edit", "delete", "enable", "disable", "apply"}
 
 
 def checked_url(value, *, allow_file=False):
@@ -78,10 +78,14 @@ def listing(pool, cache):
     }
 
 
-def mutate(pool, cache, body):
-    action, name = body["action"], body.get("name")
+def checked_name(name):
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise ValueError("invalid subscription name")
+    return name
+
+
+def mutate(pool, cache, body):
+    action, name = body["action"], checked_name(body.get("name"))
     entries = read_pool(pool, missing_ok=True)
     before = [cache_key(entry) for entry in entries if entry.get("enabled", True)]
     existing = next((entry for entry in entries if entry["name"] == name), None)
@@ -95,6 +99,10 @@ def mutate(pool, cache, body):
         entries.append({"name": name, "url": url, "enabled": enabled})
     elif existing is None:
         raise ValueError("subscription not found")
+    elif action == "edit":
+        url = body.get("url")
+        checked_url(url)
+        existing["url"] = url
     elif action == "delete":
         entries.remove(existing)
     else:
@@ -108,12 +116,38 @@ def mutate(pool, cache, body):
         (cache / cache_key(existing)).unlink(missing_ok=True)
 
 
-def valid(path, name):
+def load_source(path, name):
     try:
-        _load_source(str(path), name)
-        return True
-    except (OSError, SystemExit, TypeError, yaml.YAMLError):
-        return False
+        return _load_source(str(path), name)
+    except (OSError, SystemExit, TypeError, UnicodeError, yaml.YAMLError):
+        return None
+
+
+def download(entry, target, *, timeout=60, size_limit=None):
+    command = ["curl", "-fsSL", "--proto", "=http,https,file", "--proto-redir", "=http,https",
+               "-m", str(timeout), "-A", "clash-verge/v2.0.0", "-o", str(target)]
+    if size_limit:
+        command.extend(["--max-filesize", str(size_limit)])
+    command.extend(["--", entry["url"]])
+    for options in ([], ["--noproxy", "*"]):
+        result = subprocess.run([command[0], *options, *command[1:]], stderr=subprocess.DEVNULL)
+        if result.returncode == 0:
+            doc = load_source(target, entry["name"])
+            if doc is not None:
+                return doc
+    target.unlink(missing_ok=True)
+    return None
+
+
+def preview_entry(pool, body):
+    name = checked_name(body.get("name"))
+    if "url" in body:
+        checked_url(body["url"])
+        return {"name": name, "url": body["url"]}
+    for entry in read_pool(pool, missing_ok=True):
+        if entry["name"] == name:
+            return entry
+    raise ValueError("subscription not found")
 
 
 def stage(pool, cache, target, pending, max_age):
@@ -124,22 +158,16 @@ def stage(pool, cache, target, pending, max_age):
     for entry in entries:
         if not entry.get("enabled", True):
             continue
-        name, url = entry["name"], entry["url"]
+        name = entry["name"]
         key = cache_key(entry)
         fresh = pending / key
         saved = cache / key
         output = target / f"{name}.yaml"
-        command = ["curl", "-fsSL", "--proto", "=http,https,file", "--proto-redir", "=http,https",
-                   "-m", "60", "-A", "clash-verge/v2.0.0", "-o", str(fresh), "--", url]
-        for options in ([], ["--noproxy", "*"]):
-            result = subprocess.run([command[0], *options, *command[1:]], stderr=subprocess.DEVNULL)
-            if result.returncode == 0 and valid(fresh, name):
-                shutil.copyfile(fresh, output)
-                print(f"fetched {name}", file=sys.stderr)
-                break
+        if download(entry, fresh) is not None:
+            shutil.copyfile(fresh, output)
+            print(f"fetched {name}", file=sys.stderr)
         else:
-            fresh.unlink(missing_ok=True)
-            if not saved.exists() or time.time() - saved.stat().st_mtime > max_age or not valid(saved, name):
+            if not saved.exists() or time.time() - saved.stat().st_mtime > max_age or load_source(saved, name) is None:
                 raise ValueError(f"{name}: unavailable and no fresh cache; keeping installed configuration")
             degraded = True
             shutil.copyfile(saved, output)

@@ -1,5 +1,6 @@
 import { activeConnections, connectionAccessor, disconnectById } from '@/assembly/connections'
 import { driver } from '@/assembly/driver'
+import { manualProxySelectionLocked } from '@/assembly/managed-policy'
 import { GLOBAL, IPV6_TEST_URL, NOT_CONNECTED, PROXY_TYPE } from '@/constant'
 import { notifyRequestError } from '@/helper/request-error'
 import { automaticDisconnection, iconReflectList, IPv6test } from '@/store/settings'
@@ -86,6 +87,8 @@ export const fetchProxies = async () => {
 }
 
 export const handlerProxySelect = async (proxyGroupName: string, proxyName: string) => {
+  if (manualProxySelectionLocked.value) return
+
   try {
     const proxyGroup = proxyMap.value[proxyGroupName]
 
@@ -95,6 +98,7 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
       if (proxyGroup.now === proxyName) return
     }
 
+    if (manualProxySelectionLocked.value) return
     await driver().proxies.select(proxyGroupName, proxyName)
     proxyMap.value[proxyGroupName].now = proxyName
 

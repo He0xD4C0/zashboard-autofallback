@@ -1,6 +1,8 @@
 <template>
   <div
     :class="cardClass"
+    :aria-disabled="selectionLocked || undefined"
+    :title="selectionLocked ? t('managedProxySelectionLocked') : undefined"
     @contextmenu.stop.prevent="handlerLatencyTest"
   >
     <div
@@ -43,6 +45,7 @@
 </template>
 
 <script setup lang="ts">
+import { manualProxySelectionLocked } from '@/assembly/managed-policy'
 import { smartWeightsMap } from '@/assembly/proxies'
 import { PROXY_CARD_SIZE, PROXY_SORT_TYPE } from '@/constant'
 import { checkTruncation } from '@/helper/tooltip'
@@ -77,6 +80,7 @@ const typeFormatter = (type: string) => {
   return type
 }
 const isSmallCard = computed(() => proxyCardSize.value === PROXY_CARD_SIZE.SMALL)
+const selectionLocked = computed(() => !!props.groupName && manualProxySelectionLocked.value)
 const typeDescription = computed(() => {
   const type = typeFormatter(node.value.type)
   const smartUsage = smartWeightsMap.value[props.groupName ?? '']?.[props.name]
@@ -93,7 +97,8 @@ const latencyTipAnimationClass = computed(() =>
 )
 
 const cardClass = computed(() => [
-  'relative flex cursor-pointer flex-col items-start rounded-md hover:shadow-sm',
+  'relative flex flex-col items-start rounded-md hover:shadow-sm',
+  selectionLocked.value ? 'cursor-not-allowed' : 'cursor-pointer',
   props.active
     ? 'proxy-active-card bg-primary/95 sm:hover:bg-primary'
     : 'bg-base-200 sm:hover:bg-base-300/50',

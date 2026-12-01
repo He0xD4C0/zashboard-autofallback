@@ -1,46 +1,43 @@
 #!/usr/bin/env python3
-"""Score every node in the pool on the platforms we cross the wall for.
+"""Rank nodes by web transfer time, connectivity and IP purity.
 
-mihomo's own health check is one boolean against one URL, so it cannot express
-"fast, but the site resets this exit", "passes gstatic yet flaps", or "fine for
-youtube, blocked by chatgpt". This runs repeated probes through the controller
-against a set of commonly blocked platforms and turns them into 0-100 scores:
-
-    availability  成功探测比例                      weight 0.50
-    latency       中位 RTT，300ms 满分、2000ms 归零    weight 0.35
-    stability     1 - 标准差/中位（抖动惩罚）          weight 0.15
-
-Per node: overall is the weighted sum of platform scores and, when available,
-IP purity (0-100). A preferred region adds a small bonus (`--prefer`, default 日本) so an equally good
-domestic-side exit wins a tie without overriding quality. `final` is that
-ranking index and may exceed 100 - it is a sort key, not a percentage.
-
-merge.py reads scores.json (while it is younger than 12h) and orders 出口 by
-`final`, AI出口 by the `ai` platform score, and the optional site group by `site`.
+Gemini and GitHub measure HTTPS transfers through a temporary Mihomo instance.
+Gemini includes the public app document and a script referenced by that document.
+Connectivity platforms measure Mihomo URL-test latency. Failed attempts reduce
+the score on every platform. `median_ms` and `samples` report the measured time
+for that platform. `final` includes any preferred-region bonus and orders 出口.
 
 Usage:
     score.py [--platforms all|google,ai,...] [--samples 2] [--threads 24]
-             [--timeout 6000] [--prefer jp] [--prefer-bonus 5]
+             [--timeout 6000] [--web-timeout 15000] [--prefer jp] [--prefer-bonus 5]
              [--json <config dir>/scores.json] [--top 20]
 
-Platforms with weights (sum 1.0):
-    gstatic .14  google .12  youtube .12  x .10  wikipedia .08  github .08
-    reddit .08  telegram .07  instagram .07  discord .06  ai .04
-    site .04（可选：仅当 MIHOMO_SITE_HEALTH_URL 给出时才参与评分）
+Use MIHOMO_BINARY to select the executable for the temporary instance.
 """
 
 import argparse
 import json
 import os
+import socket
 import statistics
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
 import yaml
+
+if __name__ == "__main__" and not __package__:
+    import runtime
+    import web_probe
+else:
+    from panel import runtime, web_probe
 
 CONFIG = os.environ.get(
     "MIHOMO_CONFIG",
@@ -49,17 +46,18 @@ CONFIG = os.environ.get(
 CONTROLLER = os.environ.get("MIHOMO_API", "http://127.0.0.1:9090").rstrip("/")
 
 PLATFORMS = {
-    "gstatic": ("https://www.gstatic.com/generate_204", 0.14),
-    "google": ("https://www.google.com/generate_204", 0.12),
-    "youtube": ("https://www.youtube.com/generate_204", 0.12),
-    "x": ("https://x.com/", 0.10),
-    "wikipedia": ("https://www.wikipedia.org/", 0.08),
-    "github": ("https://github.com/", 0.08),
-    "reddit": ("https://www.reddit.com/", 0.08),
-    "telegram": ("https://web.telegram.org/", 0.07),
-    "instagram": ("https://www.instagram.com/", 0.07),
-    "discord": ("https://discord.com/", 0.06),
-    "ai": ("https://chatgpt.com", 0.04),
+    "gstatic": ("https://www.gstatic.com/generate_204", 0.06),
+    "google": ("https://www.google.com/generate_204", 0.03),
+    "youtube": ("https://www.youtube.com/generate_204", 0.03),
+    "x": ("https://x.com/", 0.05),
+    "wikipedia": ("https://www.wikipedia.org/", 0.02),
+    "github": (web_probe.WEB_URLS["github"], 0.18),
+    "reddit": ("https://www.reddit.com/", 0.02),
+    "telegram": ("https://web.telegram.org/", 0.04),
+    "instagram": ("https://www.instagram.com/", 0.04),
+    "discord": ("https://discord.com/", 0.04),
+    "ai": ("https://chatgpt.com", 0.09),
+    "gemini": (web_probe.WEB_URLS["gemini"], 0.40),
 }
 
 # 定向站点平台：仓库不内置供应商地址，由 MIHOMO_SITE_HEALTH_URL 提供；
@@ -80,8 +78,6 @@ PURITY_WEIGHT = float(os.environ.get("MIHOMO_PURITY_WEIGHT", "0.10"))
 PURITY_MAX_AGE = int(os.environ.get("MIHOMO_PURITY_MAX_AGE", str(12 * 3600)))
 # 没测到纯净度的节点按"未知偏保守"计分：不测不等于干净，避免未测节点靠缺数据占便宜
 PURITY_MISSING = float(os.environ.get("MIHOMO_PURITY_MISSING", "40"))
-# `ai` and `site` are also the per-group keys used by merge.py; the rest only
-# contribute to the overall score.
 
 # region code -> name fragments. Node names come from several subscriptions, so
 # both the flag emoji and the Chinese/English wording are matched.
@@ -101,7 +97,9 @@ REGIONS = {
 DEFAULT_PREFER = ("jp",)
 
 WEIGHT_AVAIL, WEIGHT_LAT, WEIGHT_STAB = 0.5, 0.35, 0.15
-LAT_BEST, LAT_WORST = 300.0, 2000.0
+LAT_BEST, LAT_WORST = 100.0, 2000.0
+WEB_REFERENCE_MS = {"github": 1500, "gemini": 5000}
+WEB_WORKERS = 8
 
 GROUP_TYPES = {"Selector", "Fallback", "URLTest", "LoadBalance", "Relay"}
 BUILTIN = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL"}
@@ -113,9 +111,11 @@ def _secret() -> str:
         return str((yaml.safe_load(fh) or {}).get("secret") or "")
 
 
-def _api(path: str, timeout: float, secret: str):
-    req = urllib.request.Request(CONTROLLER + path, headers={"Authorization": "Bearer " + secret})
-    return json.load(urllib.request.urlopen(req, timeout=timeout))
+def _api(path: str, timeout: float, secret: str, controller: str = CONTROLLER):
+    req = urllib.request.Request(controller + path, headers={"Authorization": "Bearer " + secret})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout) as response:
+        return json.load(response)
 
 
 def nodes(secret: str) -> list:
@@ -137,16 +137,71 @@ def region_of(name: str) -> str:
     return "unknown"
 
 
-def probe(name: str, url: str, timeout_ms: int, secret: str, expected: str = "200-399"):
-    """One real HTTPS request through the node; returns milliseconds or None."""
+def probe(name: str, url: str, timeout_ms: int, secret: str, expected: str = "200-399",
+          controller: str = CONTROLLER):
+    """One Mihomo URL test through the node; returns milliseconds or None."""
     query = urllib.parse.urlencode({"timeout": timeout_ms, "url": url, "expected": expected})
     path = "/proxies/" + urllib.parse.quote(name, safe="")
     try:
-        delay = float(_api(path + "/delay?" + query, timeout_ms / 1000 + 10, secret)["delay"])
-        status = (_api(path, 10, secret).get("extra") or {}).get(url, {})
+        delay = float(_api(path + "/delay?" + query, timeout_ms / 1000 + 10, secret, controller)["delay"])
+        status = (_api(path, 10, secret, controller).get("extra") or {}).get(url, {})
         return delay if delay > 0 and status.get("alive") is True else None
     except (OSError, TypeError, ValueError, KeyError):
         return None
+
+
+@contextmanager
+def scoring_kernel(pool, secret):
+    with open(CONFIG, encoding="utf-8") as fh:
+        config = yaml.safe_load(fh)
+    proxies = config.get("proxies") or []
+    if not set(pool).issubset(proxy["name"] for proxy in proxies):
+        raise RuntimeError("active nodes differ from the installed Mihomo configuration")
+
+    with tempfile.TemporaryDirectory(prefix="mihomo-score-") as directory:
+        home = Path(directory)
+        path = home / "config.yaml"
+        # Keep ports reserved until the config is ready so their numbers are distinct.
+        with ExitStack() as sockets:
+            ports = []
+            for _ in range(len(pool) + 1):
+                listener = sockets.enter_context(socket.socket())
+                listener.bind(("127.0.0.1", 0))
+                ports.append(listener.getsockname()[1])
+            address = f"127.0.0.1:{ports[0]}"
+            listeners = [
+                {"name": f"score-{port}", "type": "http", "listen": "127.0.0.1",
+                 "port": port, "proxy": name}
+                for name, port in zip(pool, ports[1:])
+            ]
+            path.write_text(yaml.safe_dump({
+                "mode": "rule", "log-level": "warning", "ipv6": False,
+                "unified-delay": True, "tcp-concurrent": True,
+                "external-controller": address, "secret": secret, "proxies": proxies,
+                "listeners": listeners, "rules": ["MATCH,REJECT"],
+            }, allow_unicode=True), encoding="utf-8")
+
+        binary = os.environ.get("MIHOMO_BINARY", "mihomo")
+        process = subprocess.Popen(runtime.kernel(binary, home, path), stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        controller = f"http://{address}"
+        try:
+            deadline = time.monotonic() + 15
+            while process.poll() is None and time.monotonic() < deadline:
+                try:
+                    if _api("/version", 1, secret, controller).get("version"):
+                        break
+                except (OSError, ValueError):
+                    pass
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("Mihomo scoring instance did not become ready")
+            for port in ports[1:]:
+                with socket.create_connection(("127.0.0.1", port), timeout=1):
+                    pass
+            yield controller, {name: f"http://127.0.0.1:{port}" for name, port in zip(pool, ports[1:])}
+        finally:
+            runtime.terminate(process, timeout=3)
 
 
 def latency_score(ms):
@@ -171,17 +226,20 @@ def stability_score(latencies):
     return max(0.0, 1.0 - min(statistics.pstdev(latencies) / median, 1.0))
 
 
-def score_platform(samples):
+def score_platform(samples, web_reference_ms=None):
     """samples: list of latency-or-None in probe order."""
     ok = [s for s in samples if s is not None]
     availability = len(ok) / len(samples) if samples else 0.0
     median = statistics.median(ok) if ok else None
     jitter = statistics.pstdev(ok) if len(ok) > 1 else None
-    score = 100.0 * (
-        WEIGHT_AVAIL * availability
-        + WEIGHT_LAT * latency_score(median)
-        + WEIGHT_STAB * stability_score(ok)
-    )
+    if web_reference_ms is None:
+        score = 100.0 * availability * (
+            WEIGHT_AVAIL + WEIGHT_LAT * latency_score(median) + WEIGHT_STAB * stability_score(ok)
+        )
+    else:
+        # Average the per-attempt speed score, including zero for an incomplete transfer.
+        quality = [web_reference_ms / (web_reference_ms + ms) for ms in ok]
+        score = 100.0 * sum(quality) / len(samples) if samples else 0.0
     return {
         "score": round(score, 1),
         "availability": round(availability, 3),
@@ -230,12 +288,51 @@ def write_json_atomic(path: str, doc) -> None:
         os.close(dir_fd)
 
 
+def measure(pool, chosen, args, secret):
+    web = [platform for platform in chosen if platform in WEB_REFERENCE_MS]
+    connectivity = [platform for platform in chosen if platform not in WEB_REFERENCE_MS]
+    raw = {name: {} for name in pool}
+    with ExitStack() as stack:
+        controller = CONTROLLER
+        if web:
+            controller, proxies = stack.enter_context(scoring_kernel(pool, secret))
+
+        def connectivity_worker(task):
+            name, platform = task
+            url = PLATFORMS[platform][0]
+            expected = EXPECTED_STATUS.get(platform, "200-399")
+            samples = [probe(name, url, args.timeout, secret, expected, controller)
+                       for _ in range(args.samples)]
+            return name, platform, score_platform(samples)
+
+        tasks = ((name, platform) for name in pool for platform in connectivity)
+        with ThreadPoolExecutor(max_workers=args.threads) as workers:
+            for name, platform, cell in workers.map(connectivity_worker, tasks):
+                raw[name][platform] = cell
+
+        if web:
+            def web_worker(name):
+                cells = {}
+                for platform in web:
+                    samples = [web_probe.probe_web(platform, proxies[name], args.web_timeout)
+                               for _ in range(args.samples)]
+                    cells[platform] = score_platform(samples, WEB_REFERENCE_MS[platform])
+                return name, cells
+
+            # Serialize transfers through each node so its own samples don't compete.
+            with ThreadPoolExecutor(max_workers=min(args.threads, WEB_WORKERS)) as workers:
+                for name, cells in workers.map(web_worker, pool):
+                    raw[name].update(cells)
+    return raw
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="score mihomo nodes per platform")
     ap.add_argument("--platforms", default="all", help="all, or comma separated keys")
     ap.add_argument("--samples", type=int, default=2)
     ap.add_argument("--threads", type=int, default=24)
     ap.add_argument("--timeout", type=int, default=6000, help="per-probe timeout, ms")
+    ap.add_argument("--web-timeout", type=int, default=15000, help="per-web-sample timeout, ms")
     ap.add_argument("--prefer", default=",".join(DEFAULT_PREFER), help="preferred region codes")
     ap.add_argument("--prefer-bonus", type=float, default=5.0, help="points added for a preferred region")
     ap.add_argument(
@@ -246,6 +343,8 @@ def main() -> int:
     )
     ap.add_argument("--top", type=int, default=20)
     args = ap.parse_args()
+    if min(args.samples, args.threads, args.timeout, args.web_timeout) < 1:
+        ap.error("samples, threads and timeouts must be positive")
 
     if args.platforms.strip().lower() == "all":
         chosen = list(PLATFORMS)
@@ -255,6 +354,8 @@ def main() -> int:
         if unknown:
             print(f"unknown platform(s): {', '.join(unknown)}", file=sys.stderr)
             return 2
+        if not chosen:
+            ap.error("select at least one platform")
     prefer = tuple(p.strip() for p in args.prefer.split(",") if p.strip())
 
     secret = _secret()
@@ -263,20 +364,11 @@ def main() -> int:
         print("no nodes in the controller", file=sys.stderr)
         return 1
 
-    # (node, platform) -> latencies in probe order; probes of one pair stay
-    # sequential so a sample can catch a cold/flapping node, while different
-    # pairs run in parallel.
-    def worker(task):
-        name, platform = task
-        url = PLATFORMS[platform][0]
-        expected = EXPECTED_STATUS.get(platform, "200-399")
-        return task, [probe(name, url, args.timeout, secret, expected) for _ in range(args.samples)]
-
-    tasks = [(n, p) for n in pool for p in chosen]
-    raw = {}
-    with ThreadPoolExecutor(max_workers=args.threads) as pool_exec:
-        for (name, platform), samples in pool_exec.map(worker, tasks):
-            raw.setdefault(name, {})[platform] = score_platform(samples)
+    try:
+        raw = measure(pool, chosen, args, secret)
+    except (OSError, RuntimeError) as exc:
+        print(f"node scoring failed: {exc}", file=sys.stderr)
+        return 1
 
     weight_sum = sum(PLATFORMS[p][1] for p in chosen)
     purity_table = load_purity()
@@ -304,7 +396,7 @@ def main() -> int:
             "region": region,
             "preferred": region in prefer,
             "bonus": round(bonus, 1),
-            "platforms": per_platform,
+            "platforms": {p: per_platform[p] for p in chosen},
         }
         if purity is not None:
             entry["purity"] = {

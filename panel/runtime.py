@@ -38,9 +38,10 @@ def atomic_copy(source, destination, mode=0o600):
         Path(path).unlink(missing_ok=True)
 
 
-def controller(path, api=API, timeout=3):
+def controller(path, api=API, timeout=3, *, secret=None):
+    secret = os.environ["MIHOMO_SECRET"] if secret is None else secret
     request = urllib.request.Request(
-        api + path, headers={"Authorization": "Bearer " + os.environ["MIHOMO_SECRET"]}
+        api + path, headers={"Authorization": "Bearer " + secret}
     )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(request, timeout=timeout) as response:
@@ -52,16 +53,16 @@ def kernel(binary, home, config, *, validate=False):
     return [*command, "-t"] if validate else command
 
 
-def wait_ready(process, api=API, *, expected_rules=(), timeout=20):
+def wait_ready(process, api=API, *, expected_rules=(), timeout=20, secret=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(f"Mihomo exited with status {process.returncode}")
         try:
-            if controller("/version", api, 1).get("version"):
+            if controller("/version", api, 1, secret=secret).get("version"):
                 if not expected_rules:
                     return
-                body = controller("/providers/rules", api, 1)["providers"]
+                body = controller("/providers/rules", api, 1, secret=secret)["providers"]
                 if all((body.get(name) or {}).get("ruleCount", 0) > 0 for name in expected_rules):
                     return
         except (OSError, ValueError, KeyError, TypeError):

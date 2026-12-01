@@ -113,7 +113,28 @@ def download(name, spec, directory, cache, use_existing):
     raise ValueError(f"rule provider download failed: {name}")
 
 
-def prepare(path, cache, use_existing=False, *, fetch=None, force=False):
+def filter_domain_mrs(path, suffixes):
+    binary = os.environ.get("MIHOMO_BINARY", "mihomo")
+    command = [binary, "convert-ruleset", "domain"]
+    pattern = re.compile(r"(?:^|\.)(?:" + "|".join(map(re.escape, suffixes)) + r")$", re.IGNORECASE)
+    try:
+        result = subprocess.run([*command, "mrs", path, "/dev/stdout"],
+                                capture_output=True, text=True, check=True, timeout=30)
+        entries = result.stdout.splitlines()
+        filtered = [entry for entry in entries if not pattern.search(entry.strip().rstrip("."))]
+        if len(filtered) == len(entries):
+            return
+        with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+            source, output = (Path(temporary) / filename for filename in ("domains.txt", "domains.mrs"))
+            source.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+            subprocess.run([*command, "text", source, output],
+                           capture_output=True, check=True, timeout=30)
+            os.replace(output, path)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"could not filter domain rules: {path.name}") from exc
+
+
+def prepare(path, cache, use_existing=False, *, fetch=None, force=False, allow_stale=True):
     fetch = fetch or download
     config = read_config(path)
     required = required_rules(config)
@@ -135,6 +156,14 @@ def prepare(path, cache, use_existing=False, *, fetch=None, force=False):
     base.mkdir(parents=True, exist_ok=True)
     sources = {name: {"url": spec["url"], "behavior": spec["behavior"], "format": spec.get("format", "yaml")}
                for name, spec in remote.items()}
+    for name, spec in remote.items():
+        suffixes = spec.get("exclude-domain-suffixes")
+        if suffixes:
+            if (spec["behavior"] != "domain" or spec.get("format") != "mrs" or not isinstance(suffixes, list)
+                    or not all(isinstance(suffix, str) and re.fullmatch(r"[\w-]+(?:\.[\w-]+)+", suffix)
+                               for suffix in suffixes)):
+                raise ValueError(f"invalid domain exclusions for rule provider: {name}")
+            sources[name]["exclude-domain-suffixes"] = sorted(set(suffixes))
     identity = hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
     manifest = base / f"{identity}.json"
     try:
@@ -154,6 +183,9 @@ def prepare(path, cache, use_existing=False, *, fetch=None, force=False):
                 stage = Path(staging)
                 with ThreadPoolExecutor(max_workers=8) as workers:
                     list(workers.map(lambda item: fetch(*item, stage, cache, use_existing), remote.items()))
+                for name, source in sources.items():
+                    if "exclude-domain-suffixes" in source:
+                        filter_domain_mrs(stage / name, source["exclude-domain-suffixes"])
                 digest = hashlib.sha256()
                 for name in remote:
                     digest.update(name.encode())
@@ -172,7 +204,7 @@ def prepare(path, cache, use_existing=False, *, fetch=None, force=False):
                 atomic_text(manifest, json.dumps({"checked": time.time(), "providers": candidate}))
                 local = candidate
         except (OSError, KeyError, ValueError) as exc:
-            if force or not local:
+            if force or not local or not allow_stale:
                 raise
             print(f"degraded: {exc}; using last verified rules", file=sys.stderr)
     providers.update(local)

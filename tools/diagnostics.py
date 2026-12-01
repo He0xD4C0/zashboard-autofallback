@@ -13,7 +13,7 @@ from pathlib import Path
 from rules import atomic_text
 
 STATUSES = {
-    "healthy", "degraded", "group-unreadable", "summary",
+    "healthy", "degraded", "unmeasured", "group-unreadable", "summary",
 }
 ACTIONS = {
     "switched", "selection-changed", "reselect-unconfirmed", "no-healthy-alternative",

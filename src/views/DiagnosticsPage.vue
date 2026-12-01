@@ -158,7 +158,7 @@
               <time :datetime="event.at || undefined">{{ date(event.at) }}</time>
               <strong>{{ event.group || t('diagnosticSummary') }}</strong>
               <span>{{ statusOf(event.status) }}</span>
-              <span v-if="event.node">{{ event.node }}</span>
+              <span v-if="event.node">{{ event.previous || event.node }}</span>
               <span v-if="event.action">{{ t(actionLabels[event.action] || 'statusLabel') }}</span>
               <span v-if="event.selected">→ {{ event.selected }}</span>
               <span v-if="event.targets != null">{{ event.ok ?? 0 }}/{{ event.targets }}</span>
@@ -217,6 +217,7 @@ type Snapshot = {
     action: string | null
     group: string
     node: string
+    previous: string
     selected: string
     groups?: number
     problems?: number
@@ -269,6 +270,7 @@ const statusLabels: Record<string, string> = {
   ok: 'diagnosticHealthy',
   healthy: 'diagnosticHealthy',
   degraded: 'diagnosticDegraded',
+  unmeasured: 'diagnosticMissing',
   'group-unreadable': 'diagnosticUnavailable',
   failed: 'diagnosticUnavailable',
   summary: 'diagnosticSummary',

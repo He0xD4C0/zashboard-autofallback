@@ -1,32 +1,19 @@
 #!/usr/bin/env python3
-"""Merge local overrides into a pool of downloaded Clash subscriptions.
+"""Render a managed Mihomo config from its startup policy and subscriptions.
 
-Every local policy decision lives in this file, so both a subscription
-refresh (jobs.py) and a container restart reproduce the same result, and
-the GUI/panel can only change what is declared here:
+The startup policy comes from the data volume's panel/mihomo-base.yaml. Each enabled subscription
+contributes nodes in volume order. Only the first enabled subscription supplies
+optional subscription rules. Colliding node names are prefixed with their
+subscription name so existing selections survive adding another subscription.
 
-  * the pool is declared in `subscriptions.yaml` (file order = preference
-    order); `jobs.py` fetches every entry and hands the files here in that
-    same order. The first entry is the skeleton: its proxy-groups and rules
-    are kept, so only it decides which extra groups the panel shows. Later
-    entries contribute nodes only, which is why two pools cannot fight over
-    a group name. A node name collision gets its pool tag prefixed
-    (`[tag] name`), so the first pool keeps its names and the GUI's stored
-    selections survive adding another subscription
-
-  * TUN / inbound surfaces coming from the subscription are stripped
   * transparent proxy pinned on TPROXY_PORT (consumed by the egress container in a
     separate stack,
     which lives in the kernel and is therefore untouched by GUI edits)
-  * DNS pinned to domestic DoH only (223.5.5.5 + doh.pub), except the AI
-    domain set, whose poisoned answers from domestic resolvers would break the
-    AI group health check. No global overseas fallback: it is only reachable
-    through `出口`, and its answers for CN CDN names are foreign edges, which
-    then miss GEOIP,CN and get proxied back
-  * sniffer enabled: intercepted flows are IP-only otherwise, which would
-    make the subscription's DOMAIN rules inert. `override-destination` is on
-    because peer-supplied IPs can be DNS-poisoned; the sniffed SNI is then the
-    only trustworthy destination.
+  * IPv4 DNS with Ali DoH for primary and direct lookups, and Cloudflare
+    and Google DoH as fallbacks for non-CN results and known non-CN domains.
+    GeoIP and GeoSite updates go through the exit group.
+  * sniff intercepted flows for domain rules while retaining the destination
+    IPv4 supplied by the managed DNS service
   * `出口` is the single fallback group for proxied traffic. AI and optional
     site health are still measured when ranking nodes by their overall score.
   * Baidu / Bilibili domain families are pinned DIRECT ahead of the
@@ -44,7 +31,7 @@ the GUI/panel can only change what is declared here:
     `出口`, because a refresh rebuilds both from scratch
   * everything above is re-asserted on the finished config (`_assert_policy`),
     so a subscription refresh can never install a file that quietly lost the
-    AI routing, the SNI override or the final MATCH rule
+    AI routing, address preservation or the final MATCH rule
 """
 
 import copy
@@ -53,6 +40,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
@@ -65,8 +53,7 @@ from tools.rules import RULE_SET_REFERENCE, required_rules
 
 PLACEHOLDER_MARKERS = ("未授权", "已过期", "需要续费", "请先关闭代理")
 
-# 运行期参数一律由环境变量给出，仓库里不出现任何密钥或固定端口。
-# MIHOMO_SECRET 必填：它是面板与 shell 访问内核 API 的唯一凭据。
+# 部署入站和 API 密钥由运行环境提供。
 API_SECRET = os.environ.get("MIHOMO_SECRET", "")
 API_LISTEN = os.environ.get("MIHOMO_API_LISTEN", "127.0.0.1:9090")
 MIXED_PORT = int(os.environ.get("MIHOMO_MIXED_PORT", "7897"))
@@ -80,6 +67,7 @@ LOCAL_NODES = os.environ.get(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "local-nodes.yaml"),
 )
 
+DEFAULT_STARTUP_TEMPLATE = Path(__file__).with_name("mihomo-base.yaml")
 EXIT_GROUP = "出口"
 INFO_NODE = re.compile(r"剩余流量|距离下次重置|套餐到期|官网：")
 # Nodes whose name matches this are removed from the node table and every group,
@@ -307,15 +295,16 @@ STEAM_RULES = (
     + [f"DOMAIN-SUFFIX,{d},{EXIT_GROUP}" for d in STEAM_PROXY_DOMAINS]
     + [f"IP-CIDR,{c},DIRECT,no-resolve" for c in STEAM_DIRECT_CIDRS]
 )
-PINNED_RULES = (SITE_RULES if SITE_ENABLED else []) + AI_RULES + CN_DIRECT_RULES + STEAM_RULES
+GEO_UPDATE_HOST = "raw.githubusercontent.com"
+PINNED_RULES = [f"DOMAIN,{GEO_UPDATE_HOST},{EXIT_GROUP}"] + SITE_RULES + AI_RULES + CN_DIRECT_RULES + STEAM_RULES
 
 
-def _assert_policy(cfg: dict) -> None:
+def _assert_policy(cfg: dict, template: dict) -> None:
     """Refuse to write a config that lost a pinned policy.
 
     A subscription refresh rebuilds this file from scratch, so a regression in
     the code above would silently hand peers a working-looking config without
-    the AI routing or the SNI destination override. Fail before install
+    the AI routing or destination address preservation. Fail before install
     instead, leaving the previous config.yaml in place.
     """
     groups = {
@@ -327,72 +316,15 @@ def _assert_policy(cfg: dict) -> None:
         lost.append(f"{EXIT_GROUP} health check")
     if set(groups) != {EXIT_GROUP} or groups[EXIT_GROUP].get("type") != "fallback":
         lost.append("one fallback exit")
-    if (cfg.get("sniffer") or {}).get("override-destination") is not True:
-        lost.append("sniffer.override-destination")
-    dns = cfg.get("dns") or {}
-    resolvers = [
-        *(dns.get("nameserver") or []),
-        *(dns.get("direct-nameserver") or []),
-    ]
-    if "fallback" in dns or any(
-        marker in str(u) for u in resolvers for marker in DNS_OVERSEAS
-    ):
-        lost.append("domestic-only DNS resolvers")
+    changed_settings = [key for key, value in template.items() if cfg.get(key) != value]
+    if changed_settings:
+        lost.append("startup settings: " + ", ".join(changed_settings))
     if rules[: len(PINNED_RULES)] != PINNED_RULES:
         lost.append("AI / CN-direct / Steam rules not first")
     if not rules or rules[-1] != f"MATCH,{EXIT_GROUP}":
         lost.append("final MATCH rule")
     if lost:
         raise SystemExit("rejected: generated config lost pinned policy: " + ", ".join(lost))
-
-
-DNS_RESOLVERS = [
-    "https://223.5.5.5/dns-query",
-    "https://doh.pub/dns-query",
-]
-# A resolver outside CN can only be reached through `出口`, so its answers look
-# like overseas traffic: i1.hdslb.com resolved to cdn20.com / 14.128.1.28 (JP)
-# instead of Tencent's 43.171.80.28, which then missed GEOIP,CN and got proxied.
-DNS_OVERSEAS = ("1.1.1.1", "8.8.8.8", "8.8.4.4", "cloudflare-dns.com", "dns.google")
-
-DNS_OVERRIDE = {
-    "enable": True,
-    "listen": "0.0.0.0:5353",
-    "ipv6": False,
-    "enhanced-mode": "normal",
-    "respect-rules": True,
-    "use-hosts": True,
-    "use-system-hosts": True,
-    "default-nameserver": ["223.5.5.5", "119.29.29.29"],
-    "proxy-server-nameserver": ["https://223.5.5.5/dns-query"],
-    "nameserver": list(DNS_RESOLVERS),
-    "direct-nameserver": list(DNS_RESOLVERS),
-    # Domestic resolvers answer blocked names with sinkhole IPs (223.5.5.5
-    # returns 31.13.73.9 for chatgpt.com), which breaks the AI group's health
-    # check. Those names only get a trustworthy answer from a resolver reached
-    # through `出口`, so scope the overseas resolver to them instead of
-    # falling back to it globally.
-    "nameserver-policy": {
-        f"+.{d}": ["https://1.1.1.1/dns-query"] for d in AI_DOMAINS
-    },
-}
-
-SNIFFER = {
-    "enable": True,
-    "force-dns-mapping": True,
-    "parse-pure-ip": True,
-    # Peers resolve names themselves and hand us whatever IP they got; a
-    # poisoned answer (chatgpt.com -> 104.244.46.21, 69.171.224.36) makes the
-    # exit node dial the wrong host and the TLS handshake is closed
-    # (schannel: "failed to receive handshake"). Overriding the destination
-    # with the sniffed SNI makes the exit node dial the real domain instead.
-    "override-destination": True,
-    "sniff": {
-        "TLS": {"ports": [443, 8443]},
-        "HTTP": {"ports": [80, "8080-8880"]},
-        "QUIC": {"ports": [443, 8443]},
-    },
-}
 
 
 def _load_ruleset(path=None):
@@ -561,39 +493,90 @@ def _rank(nodes: list, scores: dict) -> list:
     return sorted(nodes, key=key)
 
 
-def configure_inbound(cfg):
+def seed_startup_template(data_dir: Path) -> Path:
+    path = data_dir / "panel" / DEFAULT_STARTUP_TEMPLATE.name
+    if not path.exists():
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(prefix=".mihomo-base.", dir=path.parent) as seed:
+            seed.write(DEFAULT_STARTUP_TEMPLATE.read_bytes())
+            seed.flush()
+            os.fsync(seed.fileno())
+            try:
+                os.link(seed.name, path)
+            except FileExistsError:
+                pass
+    return path
+
+
+def read_startup_template() -> dict:
+    data_dir = os.environ.get("DATA_DIR")
+    path = seed_startup_template(Path(data_dir)) if data_dir else DEFAULT_STARTUP_TEMPLATE
+    try:
+        template = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError:
+        raise ValueError(f"invalid YAML in startup template: {path}") from None
+    if not isinstance(template, dict) or not template or not all(isinstance(key, str) for key in template):
+        raise ValueError(f"startup template must be a nonempty mapping: {path}")
+    managed = {
+        "proxies", "proxy-providers", "proxy-groups", "rules", "rule-providers", "sub-rules",
+        "mixed-port", "lan-allowed-ips", "external-controller", "tproxy-port", "secret", "authentication",
+    }
+    if reserved := managed & template.keys():
+        raise ValueError(f"startup template contains managed settings: {', '.join(sorted(reserved))}")
+    return template
+
+
+def startup_config(template: dict):
+    cfg = copy.deepcopy(template)
     cfg["mixed-port"] = MIXED_PORT
-    cfg["allow-lan"] = True
-    cfg["bind-address"] = "*"
     cidrs = os.environ.get("MIHOMO_LAN_ALLOWED_IPS", "127.0.0.0/8,10.0.0.0/8")
     cfg["lan-allowed-ips"] = [str(ipaddress.ip_network(cidr.strip())) for cidr in cidrs.split(",")]
     cfg["external-controller"] = API_LISTEN
-    cfg["external-doh-server"] = "/dns-query"
     if not API_SECRET:
         raise SystemExit("rejected: MIHOMO_SECRET is empty - the API would be unauthenticated")
     cfg["secret"] = API_SECRET
-    cfg["external-controller-cors"] = {"allow-origins": ["*"], "allow-private-network": True}
     if TPROXY_PORT:
         cfg["tproxy-port"] = int(TPROXY_PORT)
-    else:
-        cfg.pop("tproxy-port", None)
+    return cfg
+
+
+def exit_group(members):
+    return {
+        "name": EXIT_GROUP,
+        "type": "fallback",
+        "proxies": members,
+        "url": HEALTH_URL,
+        "interval": HEALTH_INTERVAL,
+        "timeout": 3000,
+        "max-failed-times": 3,
+        "expected-status": 204,
+        "lazy": False,
+    }
 
 
 def restore(path):
     with open(path, encoding="utf-8") as fh:
-        cfg = yaml.safe_load(fh)
-    if not isinstance(cfg, dict):
+        previous = yaml.safe_load(fh)
+    if not isinstance(previous, dict):
         raise SystemExit("installed configuration has no nodes")
-    configure_inbound(cfg)
-    cfg["proxy-groups"] = [group for group in cfg.get("proxy-groups", []) if group.get("name") == EXIT_GROUP]
-    if not cfg.get("proxies") and not (
-        cfg.get("proxies") == []
-        and len(cfg["proxy-groups"]) == 1
-        and cfg["proxy-groups"][0].get("proxies") == ["REJECT"]
-    ):
+    groups = [group for group in previous.get("proxy-groups", []) if group.get("name") == EXIT_GROUP]
+    if len(groups) != 1 or not groups[0].get("proxies"):
+        raise SystemExit("installed configuration has no usable exit group")
+    members = groups[0]["proxies"]
+    proxies = previous.get("proxies")
+    if not proxies and not (proxies == [] and members == ["REJECT"]):
         raise SystemExit("installed configuration has no nodes")
-    cfg["rules"] = [*_map_rules(cfg.get("rules", [])), f"MATCH,{EXIT_GROUP}"]
-    _assert_policy(cfg)
+
+    template = read_startup_template()
+    cfg = startup_config(template)
+    cfg["proxies"] = proxies
+    cfg["proxy-groups"] = [exit_group(members)]
+    for key in ("rule-providers", "sub-rules"):
+        if key in previous:
+            cfg[key] = previous[key]
+    remaining = [rule for rule in _map_rules(previous.get("rules", [])) if rule not in PINNED_RULES]
+    cfg["rules"] = [*PINNED_RULES, *remaining, f"MATCH,{EXIT_GROUP}"]
+    _assert_policy(cfg, template)
     with open(path, "w", encoding="utf-8") as fh:
         yaml.safe_dump(cfg, fh, allow_unicode=True, sort_keys=False)
 
@@ -604,34 +587,14 @@ def main(dst: str, srcs: list) -> None:
         tag = os.path.splitext(os.path.basename(path))[0]
         docs.append((tag, _load_source(path, tag)))
 
-    # The first pool entry supplies the template and optional subscription rules.
-    # Every pool supplies nodes to the common exit.
-    cfg = docs[0][1] if docs else {"mode": "rule"}
+    first = docs[0][1] if docs else {}
+    template = read_startup_template()
+    cfg = startup_config(template)
+    for key in ("rule-providers", "sub-rules"):
+        if key in first:
+            cfg[key] = first[key]
     proxies = _merge([(tag, doc.get("proxies") or []) for tag, doc in docs])
     names = [str(p["name"]) for p in proxies]
-
-    for key in (
-        "port",
-        "socks-port",
-        "redir-port",
-        "tproxy-port",
-        "listeners",
-        "tun",
-        "secret",
-        "authentication",
-        "external-controller-tls",
-        "external-controller-unix",
-        "external-controller-pipe",
-        "proxy-providers",
-    ):
-        cfg.pop(key, None)
-
-    configure_inbound(cfg)
-    cfg["ipv6"] = False
-    cfg["geo-auto-update"] = False
-    cfg["profile"] = {"store-selected": True, "store-fake-ip": True}
-    cfg["sniffer"] = copy.deepcopy(SNIFFER)
-    cfg["dns"] = copy.deepcopy(DNS_OVERRIDE)
 
     # --- exit group: first healthy node in subscription order -------------
     # Host-only nodes lead the list: a fallback group serves traffic from its
@@ -658,20 +621,9 @@ def main(dst: str, srcs: list) -> None:
             file=sys.stderr,
         )
 
-    exit_group = {
-        "name": EXIT_GROUP,
-        "type": "fallback",
-        "proxies": _rank(nodes, scores) or ["REJECT"],
-        "url": HEALTH_URL,
-        "interval": HEALTH_INTERVAL,
-        "timeout": 3000,
-        "max-failed-times": 3,
-        "expected-status": 204,
-        "lazy": False,
-    }
-    cfg["proxy-groups"] = [exit_group]
+    cfg["proxy-groups"] = [exit_group(_rank(nodes, scores) or ["REJECT"])]
 
-    subscription_rules = _map_rules(rule for rule in cfg.get("rules", []) if isinstance(rule, str))
+    subscription_rules = _map_rules(rule for rule in first.get("rules", []) if isinstance(rule, str))
     apply_rules(cfg, [rule for rule in subscription_rules if rule not in PINNED_RULES])
 
     # banned regions and pseudo-nodes never reach the node table at all
@@ -681,7 +633,7 @@ def main(dst: str, srcs: list) -> None:
         if not _blocked(str(p.get("name", ""))) and str(p.get("name", "")) not in local_names
     ]
 
-    _assert_policy(cfg)
+    _assert_policy(cfg, template)
 
     tmp = dst + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:

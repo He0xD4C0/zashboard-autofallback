@@ -1,4 +1,5 @@
 import { ROUTE_ICON_MAP, ROUTE_NAME, SETTINGS_MENU_KEY } from '@/constant'
+import { isManagedPanel } from '@/helper/managed-core'
 import { HomeIcon, ServerIcon } from '@heroicons/vue/24/outline'
 import type { Component } from 'vue'
 
@@ -46,6 +47,16 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
         label: 'backend',
         section: 'settingsSectionCurrentBackend',
       },
+      ...(isManagedPanel
+        ? [
+            {
+              key: `${SETTINGS_MENU_KEY.backend}.managedAutoFallback`,
+              label: 'managedAutoFallback',
+              section: 'settingsSectionCoreOperations',
+              keywords: ['fallback', 'watchdog'],
+            },
+          ]
+        : []),
       {
         key: `${SETTINGS_MENU_KEY.backend}.upgradeCore`,
         label: 'upgradeCore',

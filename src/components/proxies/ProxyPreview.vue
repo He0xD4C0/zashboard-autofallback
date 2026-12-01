@@ -9,10 +9,11 @@
         v-for="node in nodesLatency"
         :key="node.name"
         class="flex size-3 items-center justify-center rounded-sm transition hover:scale-110"
-        :class="getBgColor(node.latency)"
+        :class="[getBgColor(node.latency), selectionLocked && 'cursor-not-allowed']"
+        :aria-disabled="selectionLocked || undefined"
         ref="dotsRef"
         @mouseenter="(e) => makeTippy(e, node)"
-        @click.stop="$emit('nodeclick', node.name)"
+        @click.stop="!selectionLocked && $emit('nodeclick', node.name)"
       >
         <div
           class="size-[5px] rounded-[2px] bg-white"
@@ -53,6 +54,7 @@
 </template>
 
 <script setup lang="ts">
+import { manualProxySelectionLocked } from '@/assembly/managed-policy'
 import { NOT_CONNECTED, PROXY_PREVIEW_TYPE } from '@/constant'
 import { getColorForLatency } from '@/helper'
 import { useTooltip } from '@/composables/use-tooltip'
@@ -70,6 +72,7 @@ const props = defineProps<{
 const { showTip } = useTooltip()
 const previewRef = ref<HTMLElement | null>(null)
 const { width } = useElementSize(previewRef)
+const selectionLocked = computed(() => !!props.groupName && manualProxySelectionLocked.value)
 
 const widthEnough = computed(() => {
   return width.value > 16 * props.nodes.length

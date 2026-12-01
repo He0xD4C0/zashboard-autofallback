@@ -130,15 +130,6 @@ class PuritySnapshotTest(unittest.TestCase):
                 self.assertEqual(result["purity"], score)
 
 
-class WatchdogVerdictTest(unittest.TestCase):
-    def test_majority_rule(self):
-        wd = load("watchdog_mod", os.path.join(ROOT, "tools", "watchdog.py"))
-        self.assertTrue(wd.is_healthy(2, 3))
-        self.assertFalse(wd.is_healthy(1, 3))
-        self.assertTrue(wd.is_healthy(1, 1))   # 单目标时 1 次通过即健康
-        self.assertFalse(wd.is_healthy(0, 1))
-
-
 class ScanConfigTest(unittest.TestCase):
     """探测进程的 API 和代理只在 Panel 容器的 loopback 上访问。"""
 

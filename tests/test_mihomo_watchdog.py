@@ -43,11 +43,6 @@ class ProxyHandler(BaseHTTPRequestHandler):
             status, body = "200 OK", self.server.node.encode()
         elif path == "/health" and self.server.fail_health:
             status = "403 Forbidden"
-        elif self.server.partial:
-            if path == "/third":
-                return
-            if path == "/second":
-                status = "403 Forbidden"
         self.wfile.write(
             f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
             + body
@@ -59,16 +54,14 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
 @unittest.skipUnless(MIHOMO_TEST_BIN, "set MIHOMO_TEST_BIN to run against a real Mihomo instance")
 class MihomoWatchdogTests(unittest.TestCase):
-    def test_repeated_failover_and_refresh_preserve_healthy_proxy_traffic(self):
+    def test_native_failover_and_observation_preserve_unpinned_selection(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as cleanup:
             root = Path(tmp)
             proxies = []
             servers = {}
-            for node, partial in (
-                ("current-A", True), ("single-site-B", True), ("healthy-C", False), ("healthy-D", False),
-            ):
+            for node in ("primary", "backup"):
                 server = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), ProxyHandler))
-                server.node, server.partial = node, partial
+                server.node = node
                 server.fail_health = False
                 servers[node] = server
                 worker = threading.Thread(target=server.serve_forever)
@@ -86,13 +79,14 @@ class MihomoWatchdogTests(unittest.TestCase):
             api_url = f"http://127.0.0.1:{api_port}"
             token = "isolated-test"
             config, journal = root / "config.yaml", root / "run.log"
+            health_url = TARGET + "/health"
             config.write_text(yaml.safe_dump({
                 "external-controller": f"127.0.0.1:{api_port}", "mixed-port": mixed_port,
                 "secret": token, "proxies": proxies, "rules": ["MATCH,Exit"],
                 "profile": {"store-selected": True},
                 "proxy-groups": [{
                     "name": "Exit", "type": "fallback", "proxies": [p["name"] for p in proxies],
-                    "url": TARGET + "/health", "expected-status": 204,
+                    "url": health_url, "expected-status": 204, "interval": 1, "lazy": False,
                 }],
             }))
             kernel_log = cleanup.enter_context((root / "kernel.log").open("w+"))
@@ -111,15 +105,28 @@ class MihomoWatchdogTests(unittest.TestCase):
             cleanup.callback(stop_kernel)
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-            def controller(path, timeout=1):
-                request = urllib.request.Request(
-                    api_url + path, headers={"Authorization": "Bearer " + token},
-                )
-                with opener.open(request, timeout=timeout) as response:
-                    return json.load(response)
+            def controller(path, method="GET", data=None):
+                headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+                raw = json.dumps(data).encode() if data is not None else None
+                request = urllib.request.Request(api_url + path, data=raw, headers=headers, method=method)
+                with opener.open(request, timeout=1) as response:
+                    return json.load(response) if response.status != 204 else None
 
-            def selected_node():
-                return controller("/proxies/Exit")["now"]
+            def wait_route(node, fixed=""):
+                deadline = time.monotonic() + 6
+                while kernel.poll() is None and time.monotonic() < deadline:
+                    try:
+                        state = controller("/proxies")
+                        proxies = state["proxies"]
+                        group = proxies["Exit"]
+                        sample = proxies[node].get("extra", {}).get(health_url, {})
+                        if (group["now"], group["fixed"], sample.get("alive")) == (node, fixed, True):
+                            return
+                    except OSError:
+                        pass
+                    time.sleep(0.05)
+                kernel_log.seek(0)
+                self.fail(f"Mihomo did not select {node}, fixed={fixed!r}\n{kernel_log.read()}")
 
             def proxy_request():
                 connection = http.client.HTTPConnection("127.0.0.1", mixed_port, timeout=2)
@@ -130,56 +137,41 @@ class MihomoWatchdogTests(unittest.TestCase):
                 finally:
                     connection.close()
 
-            initial = None
-            for _ in range(80):
-                try:
-                    initial = selected_node()
-                    break
-                except OSError:
-                    if kernel.poll() is not None:
-                        break
-                    time.sleep(0.05)
-            if initial is None:
-                kernel_log.seek(0)
-                self.fail("Mihomo failed to start\n" + kernel_log.read())
-            self.assertEqual(initial, "current-A")
-            for _ in range(20):
-                traffic = proxy_request()
-                if traffic == (200, initial):
-                    break
-                time.sleep(0.05)
-            self.assertEqual(traffic, (200, initial))
-            env = {
-                **os.environ, "MIHOMO_CONFIG": str(config), "MIHOMO_SECRET": token,
-                "MIHOMO_API": api_url, "RUN_LOG": str(journal),
-                "MIHOMO_CONTROLLER_LOCK": str(root / ".controller.lock"),
-                "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1",
-            }
-            targets = ",".join(TARGET + path for path in ("/health", "/second", "/third"))
-            command = [sys.executable, str(WATCHDOG), "--force-targets", targets, "--timeout", "1000"]
-            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=15)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            event = json.loads(journal.read_text().splitlines()[0])
-            self.assertEqual((event["ok"], event["targets"]), (1, 3), event)
-            self.assertEqual((event["action"], event["previous"], event["selected"]),
-                             ("switched", initial, "healthy-C"), event)
-            self.assertEqual(selected_node(), "healthy-C")
-            self.assertEqual(proxy_request(), (200, "healthy-C"))
-            with patch.multiple(jobs, CONFIG=config, controller=controller):
-                jobs.warm()
-            self.assertEqual(controller("/proxies/Exit")["fixed"], "healthy-C")
-            self.assertEqual(proxy_request(), (200, "healthy-C"))
+            def observe():
+                env = {
+                    **os.environ, "MIHOMO_CONFIG": str(config), "MIHOMO_SECRET": token,
+                    "MIHOMO_API": api_url, "RUN_LOG": str(journal),
+                }
+                run = subprocess.run([sys.executable, str(WATCHDOG)], env=env, capture_output=True,
+                                     text=True, timeout=15)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                return json.loads(journal.read_text().splitlines()[-2])
 
-            servers["healthy-C"].partial = True
-            servers["healthy-C"].fail_health = True
-            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=15)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            event = json.loads(journal.read_text().splitlines()[-2])
+            wait_route("primary")
+            self.assertEqual(proxy_request(), (200, "primary"))
+            event = observe()
+            self.assertEqual((event["node"], event["status"]), ("primary", "healthy"))
+            self.assertNotIn("action", event)
+
+            servers["primary"].fail_health = True
+            wait_route("backup")
+            self.assertEqual(proxy_request(), (200, "backup"))
+            event = observe()
             self.assertEqual((event["action"], event["previous"], event["selected"]),
-                             ("switched", "healthy-C", "healthy-D"), event)
-            current = controller("/proxies/Exit")
-            self.assertEqual((current["now"], current["fixed"]), ("healthy-D", "healthy-D"))
-            self.assertEqual(proxy_request(), (200, "healthy-D"))
+                             ("selection-changed", "primary", "backup"))
+            self.assertIs(event["previousProbeAlive"], False)
+            wait_route("backup")
+
+            servers["primary"].fail_health = False
+            wait_route("primary")
+            self.assertEqual(proxy_request(), (200, "primary"))
+            event = observe()
+            self.assertEqual((event["previous"], event["selected"]), ("backup", "primary"))
+            self.assertIs(event["previousProbeAlive"], True)
+
+            controller("/proxies/Exit", "PUT", {"name": "backup"})
+            wait_route("backup", fixed="backup")
+            self.assertEqual(observe()["node"], "backup")
 
             scratch = root / "refresh"
             scratch.mkdir()
@@ -187,7 +179,7 @@ class MihomoWatchdogTests(unittest.TestCase):
                 patch.dict(os.environ, {"MIHOMO_SECRET": token}),
                 patch.multiple(
                     jobs, CONFIG=config, RUNTIME=root, ARTIFACTS=root, API=api_url,
-                    PROBE_CONFIG=root / "probe-config.yaml", controller=controller,
+                    PROBE_CONFIG=root / "probe-config.yaml",
                     stage_sources=lambda _: ([], False), prepare_main=lambda _: None,
                     build_probe=shutil.copyfile, save_subscriptions=lambda _: None,
                 ),
@@ -195,10 +187,8 @@ class MihomoWatchdogTests(unittest.TestCase):
                 patch.object(jobs.rulesets, "pin_installed"),
             ):
                 self.assertFalse(jobs.refresh(scratch, skip_score=True))
-            current = controller("/proxies/Exit")
-            self.assertEqual((current["now"], current["fixed"]), ("healthy-D", "healthy-D"))
-            self.assertEqual(proxy_request(), (200, "healthy-D"))
-            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=15)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            event = json.loads(journal.read_text().splitlines()[-2])
-            self.assertEqual((event["node"], event["status"]), ("healthy-D", "healthy"), event)
+            wait_route("backup", fixed="backup")
+            self.assertEqual(proxy_request(), (200, "backup"))
+            event = observe()
+            self.assertEqual((event["node"], event["status"]), ("backup", "healthy"))
+            self.assertNotIn("action", event)

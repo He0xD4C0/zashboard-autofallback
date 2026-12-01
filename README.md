@@ -5,6 +5,11 @@
   <img src="./readme/mobile.png" height="300">
 </p>
 
+## Deployment
+
+- **Managed Mihomo** runs Zashboard and Mihomo in one Compose container with a persistent data volume, a single fallback exit group, and browser-based rule updates. The default entry point is `http://<host>:19091`. See the [managed Panel deployment guide](docs/managed-panel.md).
+- **Standalone dashboard** connects to a separately managed backend. Use the [standalone Docker setup](#standalone-docker-setup) or the upstream dashboard downloads below.
+
 ## **Requirement**
 
 Browser support
@@ -48,17 +53,13 @@ dev:
 - [gh-pages-pingfang-only.zip (3.25 MB)](https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages-pingfang-only.zip)
 - [gh-pages-sarasa-only.zip (3.67 MB)](https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages-sarasa-only.zip)
 
-## **Docker Setup**
+## Standalone Docker Setup
 
 To run zashboard via Docker, use the following command:
 
 ```
 docker run -d -p 80:80 ghcr.io/zephyruso/zashboard:latest
 ```
-
-## Managed Mihomo
-
-This fork includes an optional one-container deployment with a managed Mihomo core, a persistent data volume, and rule updates from the dashboard. See the [managed Panel deployment guide](docs/managed-panel.md).
 
 ## Tips
 
@@ -95,7 +96,7 @@ http://host:port/#/setup?hostname=ipordomain&port=9090&secret=123456
 
 4. **`secondaryPath`**
    - Optional path appended to the base URL.
-   - Default: An empty string.
+   - Default: Empty for the standalone dashboard. The managed Panel defaults to `/mihomo-api` when detecting its same-origin backend.
 
 5. **`secret`**
    - Password for authentication.
@@ -107,6 +108,8 @@ http://host:port/#/setup?hostname=ipordomain&port=9090&secret=123456
    - Set '1' to hide tun switch
 
 #### Automatic backend connection
+
+The examples below cover the standalone dashboard. For the managed Panel, enter `DEV_API_SECRET` on Setup to connect through `/mihomo-api`. Open `/#/core` to manage the local Mihomo process, including while it is stopped.
 
 When no backends have been saved and `hostname` is not specified in the URL query, zashboard tries to connect to the Clash API at the page's origin (the same protocol, hostname, and port). This applies to pages served over HTTP or HTTPS. The `protocol` and `port` URL parameters do not change this address. URL parameters such as `secret`, `label`, `type`, `disableUpgradeCore`, and `disableTunMode` also apply to the detected backend.
 

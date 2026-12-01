@@ -1,5 +1,6 @@
 import { can } from '@/assembly/backend'
 import { driver } from '@/assembly/driver'
+import { manualProxySelectionLocked } from '@/assembly/managed-policy'
 import { IPV6_TEST_URL, NOT_CONNECTED, PROXY_TYPE, SPEEDTEST_MODE } from '@/constant'
 import { isProxyGroup } from '@/helper'
 import { showNotification } from '@/helper/notification'
@@ -159,7 +160,7 @@ export const proxyGroupLatencyTest = async (proxyGroupName: string) => {
       proxyNode.type.toLowerCase() as PROXY_TYPE,
     )
   ) {
-    if (proxyNode.fixed) {
+    if (proxyNode.fixed && !manualProxySelectionLocked.value) {
       driver()
         .proxies.clearFixed(proxyGroupName)
         .catch(() => {})

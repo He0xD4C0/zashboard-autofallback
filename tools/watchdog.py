@@ -1,24 +1,9 @@
 #!/usr/bin/env python3
-"""对被选中的节点做短周期连通性巡检，失败就立刻触发组内重新选路。
+"""Record the active routes and health results reported by Mihomo."""
 
-内核自身的 fallback 健康检查是 300s 一次、且要连续失败 3 次才切换，最坏 15 分钟才
-换节点。这个巡检每 5 分钟检查当前节点的三个不同目标，过半不通过时用同一批目标检查
-候选节点，并切换到首个健康的成员。
-
-    watchdog.py [--targets URL,URL] [--timeout 5000]
-
-所有结果追加到 $DATA_DIR/run.log（一行 JSON），退出码恒为 0：它由调度器反复调用，
-不该因为某个节点坏掉就把自己弄死。
-"""
-
-import argparse
-import fcntl
 import json
 import os
-import sys
-import urllib.parse
 import urllib.request
-from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import yaml
@@ -29,13 +14,8 @@ CONFIG = os.environ.get(
 )
 API = os.environ.get("MIHOMO_API", "http://127.0.0.1:9090").rstrip("/")
 RUN_LOG = os.environ.get("RUN_LOG", "/data/run.log")
-DEFAULT_HEALTH_URL = "http://www.gstatic.com/generate_204"
-DEFAULT_TARGETS = {
-    DEFAULT_HEALTH_URL: "204",
-    "https://chatgpt.com": "200",
-    "https://cp.cloudflare.com/generate_204": "204",
-}
-BUILTIN_PROXIES = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE"}
+GROUP_TYPES = {"Fallback", "URLTest"}
+REJECT_PROXIES = {"REJECT", "REJECT-DROP"}
 
 
 def secret() -> str:
@@ -45,22 +25,19 @@ def secret() -> str:
         return str((yaml.safe_load(fh) or {}).get("secret") or "")
 
 
-def api(path: str, timeout: float, token: str, method="GET", body=None):
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(
-        API + path,
-        data=data,
-        method=method,
-        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
-    return json.loads(raw) if raw else {}
+def read_proxies():
+    request = urllib.request.Request(API + "/proxies", headers={"Authorization": "Bearer " + secret()})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=10) as response:
+        return json.load(response)["proxies"]
 
 
 def journal(entry: dict) -> None:
-    entry.setdefault("ts", datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"))
-    entry.setdefault("phase", "watchdog")
+    entry.update(
+        ts=datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+        phase="watchdog",
+        source="mihomo",
+    )
     line = json.dumps(entry, ensure_ascii=False)
     print("  " + line, flush=True)
     try:
@@ -70,170 +47,70 @@ def journal(entry: dict) -> None:
         pass
 
 
-def is_healthy(ok: int, total: int) -> bool:
-    """严格过半通过才算健康：单站点被墙不足以换节点，整体不可用才换。"""
-    return total > 0 and ok * 2 > total
+def previous_routes():
+    routes = {}
+    try:
+        with open(RUN_LOG, "rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 65536))
+            for line in stream:
+                try:
+                    entry = json.loads(line)
+                except (ValueError, UnicodeError):
+                    continue
+                if (isinstance(entry, dict) and entry.get("phase") == "watchdog"
+                        and entry.get("source") == "mihomo" and entry.get("node") and entry.get("group")):
+                    routes[entry["group"]] = entry["node"]
+    except OSError:
+        pass
+    return routes
 
 
-def probe_node(node: str, targets, timeout_ms: int, token: str):
-    """返回 (成功数, 明细)。"""
-    node_path = "/proxies/" + urllib.parse.quote(node, safe="")
-    detail = []
-    for url, expected in targets.items():
-        query = urllib.parse.urlencode({"url": url, "timeout": timeout_ms, "expected": expected})
-        try:
-            delay = api(node_path + "/delay?" + query, timeout_ms / 1000 + 10, token).get("delay")
-            if not isinstance(delay, int) or delay <= 0:
-                raise ValueError("missing delay in controller response")
-            detail.append({"url": url, "delay": delay})
-        except Exception as exc:
-            detail.append({"url": url, "error": str(exc)[:80]})
-
-    # Mihomo can return a delay even when the HTTP status fails `expected`.
-    # The per-URL health flag is the result of that status check.
-    measured = [result for result in detail if "delay" in result]
-    if measured:
-        error = "unexpected HTTP status or missing probe result"
-        try:
-            extra = api(node_path, 10, token).get("extra") or {}
-        except Exception as exc:
-            extra = {}
-            error = str(exc)[:80]
-        for result in measured:
-            if not extra.get(result["url"], {}).get("alive"):
-                del result["delay"]
-                result["error"] = error
-    return sum("delay" in result for result in detail), detail
+def probe_alive(proxy, url):
+    sample = (proxy.get("extra") or {}).get(url) or {}
+    alive = sample.get("alive")
+    return alive if isinstance(alive, bool) else None
 
 
-def config_revision(stat):
-    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns
+def main() -> int:
+    try:
+        proxies = read_proxies()
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
+        journal({"status": "group-unreadable", "detail": str(exc)[:80]})
+        return 0
 
-
-@contextmanager
-def selection_lock():
-    lock_path = os.environ.get("MIHOMO_CONTROLLER_LOCK")
-    if not lock_path:
-        yield
-        return
-    with open(lock_path, "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
-
-
-def select_candidate(path, state, candidate, revision, group_probe_failed, token):
-    with selection_lock():
-        if config_revision(os.stat(CONFIG)) != revision:
-            return {"action": "selection-changed"}
-        current = api(path, 10, token)
-        selected, fixed = current.get("now"), current.get("fixed") or ""
-        if any(current.get(key) != state.get(key) for key in ("type", "testUrl", "expectedStatus", "all")):
-            return {"action": "selection-changed", "selected": selected}
-
-        previous_fixed = state.get("fixed") or ""
-        # Fallback clears its own pin when the pinned node fails the group's URL.
-        # Its first automatic choice after clearing the pin can be transient.
-        cleared_by_failure = (
-            state.get("type") == "Fallback" and not fixed
-            and previous_fixed == state["now"] and group_probe_failed
-        )
-        if fixed != previous_fixed and not cleared_by_failure:
-            return {"action": "selection-changed", "selected": selected}
-        if selected != candidate or fixed != candidate:
-            api(path, 10, token, method="PUT", body={"name": candidate})
-            current = api(path, 10, token)
-            selected, fixed = current.get("now"), current.get("fixed")
-        action = "switched" if selected == fixed == candidate else "reselect-unconfirmed"
-        return {"action": action, "selected": selected}
-
-
-def reselect(path, state, targets, group_target, group_probe_failed, revision, timeout_ms, token) -> dict:
-    previous = state["now"]
-    group_url, group_expected = group_target
-    candidate_targets = {**targets, group_url: group_expected}
-    for candidate in state.get("all") or []:
-        if candidate == previous or candidate in BUILTIN_PROXIES:
-            continue
-        if config_revision(os.stat(CONFIG)) != revision:
-            return {"action": "selection-changed"}
-        _, detail = probe_node(candidate, candidate_targets, timeout_ms, token)
-        passed = {result["url"] for result in detail if "delay" in result}
-        if group_url not in passed or not is_healthy(len(passed.intersection(targets)), len(targets)):
-            continue
-
-        return select_candidate(path, state, candidate, revision, group_probe_failed, token)
-    return {"action": "no-healthy-alternative"}
-
-
-def main(argv) -> int:
-    ap = argparse.ArgumentParser(description="fast connectivity watchdog for selected nodes")
-    ap.add_argument("--targets", default="", help="额外的探测地址，逗号分隔")
-    ap.add_argument(
-        "--force-targets",
-        default="",
-        help="替换巡检目标列表（演练用）",
-    )
-    ap.add_argument("--timeout", type=int, default=5000)
-    args = ap.parse_args(argv[1:])
-
-    token = secret()
-    with open(CONFIG, encoding="utf-8") as fh:
-        revision = config_revision(os.fstat(fh.fileno()))
-        cfg = yaml.safe_load(fh) or {}
-    groups = [
-        g for g in (cfg.get("proxy-groups") or [])
-        if g.get("type") in ("fallback", "url-test")
-    ]
-    extra = [t.strip() for t in args.targets.split(",") if t.strip()]
-    forced = [t.strip() for t in args.force_targets.split(",") if t.strip()]
-
+    previous = previous_routes()
+    groups = {name: group for name, group in proxies.items() if group.get("type") in GROUP_TYPES}
     problems = 0
-    for group in groups:
-        if config_revision(os.stat(CONFIG)) != revision:
-            break
-        name = str(group.get("name"))
-        path = "/proxies/" + urllib.parse.quote(name, safe="")
-        try:
-            state = api(path, 10, token)
-            if group["type"] == "fallback" and not state.get("fixed"):
-                # The first read after a failed pin can briefly show a later member.
-                state = api(path, 10, token)
-            now = state.get("now")
-        except Exception as exc:
-            journal({"group": name, "status": "group-unreadable", "detail": str(exc)[:80]})
+    for name, group in groups.items():
+        node = group.get("now")
+        if not node:
+            journal({"group": name, "status": "group-unreadable"})
             problems += 1
             continue
-        if not now or now in BUILTIN_PROXIES:
-            continue
-        group_url = state.get("testUrl") or group.get("url") or DEFAULT_HEALTH_URL
-        group_expected = str(state.get("expectedStatus") or group.get("expected-status") or "*")
-        statuses = {**DEFAULT_TARGETS, group_url: group_expected}
-        urls = forced or [*list(dict.fromkeys((group_url, *DEFAULT_TARGETS)))[:3], *extra]
-        targets = {url: statuses.get(url, "200-399") for url in urls}
-        ok, detail = probe_node(now, targets, args.timeout, token)
-        healthy = is_healthy(ok, len(targets))
-        entry = {
-            "group": name,
-            "node": now,
-            "ok": ok,
-            "targets": len(targets),
-            "status": "healthy" if healthy else "degraded",
-        }
-        if not healthy:
+
+        url = group.get("testUrl")
+        alive = probe_alive(proxies.get(node, {}), url)
+        entry = {"group": name, "node": node, "status": "unmeasured"}
+        if alive is not None:
+            entry.update(ok=int(alive), targets=1, status="healthy" if alive else "degraded")
+        if node in REJECT_PROXIES:
+            entry["status"] = "degraded"
+        if entry["status"] == "degraded":
             problems += 1
-            entry.update(previous=now, detail=detail)
-            group_probe_failed = any(sample["url"] == group_url and "error" in sample for sample in detail)
-            try:
-                entry.update(reselect(
-                    path, state, targets, (group_url, group_expected), group_probe_failed,
-                    revision, args.timeout, token,
-                ))
-            except Exception as exc:
-                entry["action"] = f"reselect-failed: {str(exc)[:60]}"
+
+        prior = previous.get(name)
+        if prior and prior != node:
+            entry.update(action="selection-changed", previous=prior, selected=node)
+            # This is the observed probe result at sampling time. The controller
+            # does not report why, or at what time, the route changed.
+            prior_alive = probe_alive(proxies.get(prior, {}), url)
+            if prior_alive is not None:
+                entry["previousProbeAlive"] = prior_alive
         journal(entry)
+
     journal({"status": "summary", "groups": len(groups), "problems": problems})
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv))
+    raise SystemExit(main())

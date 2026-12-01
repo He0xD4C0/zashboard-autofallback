@@ -51,23 +51,51 @@
       <section v-if="subscriptionPool" class="mt-6 space-y-3">
         <h2 class="font-semibold">{{ t('managedSubscriptions') }}</h2>
         <ul v-if="subscriptionPool.subscriptions.length" class="divide-y divide-base-300">
-          <li v-for="source in subscriptionPool.subscriptions" :key="source.name"
-            class="flex flex-wrap items-center justify-between gap-2 py-2">
-            <div class="min-w-0">
-              <div class="break-all font-medium">{{ source.name }}</div>
-              <div class="break-all text-xs opacity-70">
-                {{ source.host }} · {{ t(source.enabled ? 'managedSubscriptionEnabled' : 'managedSubscriptionDisabled') }}
-                <span v-if="source.cached"> · {{ t('managedSubscriptionCached') }}</span>
+          <li v-for="source in subscriptionPool.subscriptions" :key="source.name" class="py-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="break-all font-medium">{{ source.name }}</div>
+                <div class="break-all text-xs opacity-70">
+                  {{ source.host }} · {{ t(source.enabled ? 'managedSubscriptionEnabled' : 'managedSubscriptionDisabled') }}
+                  <span v-if="source.cached"> · {{ t('managedSubscriptionCached') }}</span>
+                </div>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button class="btn btn-sm" :disabled="previewWorking"
+                  @click="previewSubscription({ action: 'preview', name: source.name })">
+                  {{ t('managedSubscriptionTestNodes') }}
+                </button>
+                <button class="btn btn-sm" :disabled="!!job || waiting || state.busy"
+                  :aria-expanded="editingSubscription === source.name"
+                  @click="startSubscriptionEdit(source.name)">
+                  {{ t('managedSubscriptionEdit') }}
+                </button>
+                <button class="btn btn-sm" :disabled="!!job || waiting || state.busy"
+                  @click="updateSubscription({ action: source.enabled ? 'disable' : 'enable', name: source.name })">
+                  {{ t(source.enabled ? 'managedSubscriptionDisable' : 'managedSubscriptionEnable') }}
+                </button>
+                <button class="btn btn-sm btn-ghost text-error" :disabled="!!job || waiting || state.busy"
+                  @click="updateSubscription({ action: 'delete', name: source.name })">{{ t('delete') }}</button>
               </div>
             </div>
-            <div class="flex gap-2">
-              <button class="btn btn-sm" :disabled="!!job || waiting || state.busy"
-                @click="updateSubscription({ action: source.enabled ? 'disable' : 'enable', name: source.name })">
-                {{ t(source.enabled ? 'managedSubscriptionDisable' : 'managedSubscriptionEnable') }}
+            <form v-if="editingSubscription === source.name" class="mt-2 flex flex-wrap items-end gap-2"
+              @submit.prevent="updateSubscription({ action: 'edit', name: source.name, url: subscriptionEditUrl })">
+              <label class="form-control min-w-40 flex-1">
+                <span class="mb-1 text-sm">{{ t('managedSubscriptionUrl') }}</span>
+                <input v-model.trim="subscriptionEditUrl" class="input input-bordered w-full" type="url"
+                  autocomplete="off" maxlength="2048" required />
+              </label>
+              <button type="button" class="btn" :disabled="previewWorking"
+                @click="previewDraft($event, source.name, subscriptionEditUrl)">
+                {{ t('managedSubscriptionPreviewLink') }}
               </button>
-              <button class="btn btn-sm btn-ghost text-error" :disabled="!!job || waiting || state.busy"
-                @click="updateSubscription({ action: 'delete', name: source.name })">{{ t('delete') }}</button>
-            </div>
+              <button type="submit" class="btn btn-primary" :disabled="!!job || waiting || state.busy">
+                {{ t('save') }}
+              </button>
+              <button type="button" class="btn btn-ghost" @click="startSubscriptionEdit('')">
+                {{ t('cancel') }}
+              </button>
+            </form>
           </li>
         </ul>
         <p v-else class="text-sm opacity-70">{{ t('noData') }}</p>
@@ -86,7 +114,11 @@
             <input v-model="subscriptionEnabled" type="checkbox" class="checkbox checkbox-sm" />
             {{ t('managedSubscriptionEnable') }}
           </label>
-          <button class="btn btn-primary" :disabled="!!job || waiting || state.busy">
+          <button type="button" class="btn" :disabled="previewWorking"
+            @click="previewDraft($event, subscriptionName, subscriptionUrl)">
+            {{ t('managedSubscriptionPreviewLink') }}
+          </button>
+          <button type="submit" class="btn btn-primary" :disabled="!!job || waiting || state.busy">
             {{ t('managedSubscriptionAdd') }}
           </button>
         </form>
@@ -98,6 +130,51 @@
           </button>
         </div>
       </section>
+
+      <DialogWrapper
+        v-model="previewOpen"
+        :title="t('managedSubscriptionPreviewTitle', { name: previewTarget?.name || '' })"
+        box-class="max-w-2xl"
+      >
+        <div class="space-y-3" :aria-busy="previewWorking">
+          <p v-if="previewWorking" role="status">{{ t('managedSubscriptionTesting') }}</p>
+          <p v-else-if="previewError" class="alert alert-error" role="alert">{{ previewError }}</p>
+          <template v-else-if="previewResult">
+            <p v-if="previewResult.source === 'cache'" class="text-sm opacity-70">
+              {{ t('managedSubscriptionPreviewCached') }}
+            </p>
+            <template v-if="previewResult.nodes.length">
+              <p role="status">{{ t('managedSubscriptionReachableCount', {
+                reachable: previewResult.nodes.filter(node => node.delayMs !== null).length,
+                total: previewResult.nodes.length,
+              }) }}</p>
+              <table class="table table-sm w-full table-fixed">
+                <thead>
+                  <tr>
+                    <th class="w-1/2" scope="col">{{ t('name') }}</th>
+                    <th scope="col">{{ t('type') }}</th>
+                    <th scope="col">{{ t('latency') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(node, index) in previewResult.nodes" :key="index">
+                    <th class="break-words font-medium" scope="row">{{ node.name }}</th>
+                    <td class="break-words">{{ node.type || '—' }}</td>
+                    <td class="break-words" :class="node.delayMs === null ? 'text-error' : 'text-success'">
+                      {{ node.delayMs === null ? t('managedSubscriptionUnreachable') : node.delayMs + ' ms' }}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </template>
+            <p v-else role="status">{{ t('managedSubscriptionNoNodes') }}</p>
+          </template>
+          <button v-if="previewTarget && !previewWorking" type="button" class="btn btn-sm"
+            @click="previewSubscription(previewTarget)">
+            {{ t('managedSubscriptionRetest') }}
+          </button>
+        </div>
+      </DialogWrapper>
 
       <section class="mt-6 space-y-2">
         <h2 class="font-semibold">{{ t('managedRules') }}</h2>
@@ -152,11 +229,12 @@
 </template>
 
 <script setup lang="ts">
+import DialogWrapper from '@/components/common/DialogWrapper.vue'
 import { ROUTE_NAME } from '@/constant'
 import { isManagedBackend, managedCoreUrl } from '@/helper/managed-core'
 import { activeBackend, backendList } from '@/store/setup'
 import { useIntervalFn } from '@vueuse/core'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 type CoreMutation =
@@ -167,8 +245,14 @@ type CoreMutation =
 type Action = CoreMutation['action']
 type SubscriptionMutation =
   | { action: 'add'; name: string; url: string; enabled: boolean }
+  | { action: 'edit'; name: string; url: string }
   | { action: 'delete' | 'enable' | 'disable'; name: string }
   | { action: 'apply' }
+type SubscriptionPreviewRequest = { action: 'preview'; name: string; url?: string }
+type SubscriptionPreview = {
+  source: 'fresh' | 'cache'
+  nodes: { name: string; type: string; delayMs: number | null }[]
+}
 type SubscriptionPool = {
   subscriptions: { name: string; enabled: boolean; host: string; cached: boolean }[]
   pending: boolean
@@ -201,6 +285,13 @@ const subscriptionPool = ref<SubscriptionPool>()
 const subscriptionName = ref('')
 const subscriptionUrl = ref('')
 const subscriptionEnabled = ref(true)
+const editingSubscription = ref('')
+const subscriptionEditUrl = ref('')
+const previewOpen = ref(false)
+const previewWorking = ref(false)
+const previewTarget = ref<SubscriptionPreviewRequest>()
+const previewResult = ref<SubscriptionPreview>()
+const previewError = ref('')
 const job = ref('')
 const waiting = ref(false)
 const error = ref('')
@@ -213,7 +304,11 @@ const canEditLocalRules = computed(() => savedLocalRules.value !== undefined && 
 const canSaveLocalRules = computed(() => canEditLocalRules.value && !waiting.value &&
   localRulesDraft.value.join('\n') !== savedLocalRules.value)
 
-async function request(url: URL, body?: CoreMutation | SubscriptionMutation) {
+async function request(
+  url: URL,
+  body?: CoreMutation | SubscriptionMutation | SubscriptionPreviewRequest,
+  timeout = 5000,
+) {
   const response = await fetch(url, {
     method: body ? 'POST' : 'GET',
     headers: {
@@ -223,7 +318,7 @@ async function request(url: URL, body?: CoreMutation | SubscriptionMutation) {
     body: body ? JSON.stringify(body) : undefined,
     cache: 'no-store',
     redirect: 'error',
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(timeout),
   })
   if (response.status === 401) {
     state.value = undefined
@@ -231,10 +326,13 @@ async function request(url: URL, body?: CoreMutation | SubscriptionMutation) {
     savedLocalRules.value = undefined
     localRulesText.value = ''
     ruleSource.value = undefined
+    previewOpen.value = false
+    startSubscriptionEdit('')
     job.value = ''
-    throw new Error(t('unauthorizedTip'))
+    error.value = t('unauthorizedTip')
+    throw new Error(error.value)
   }
-  if (response.status === 404 && job.value) {
+  if (response.status === 404 && job.value && url.pathname === managedCoreUrl.pathname) {
     job.value = ''
     throw new Error(t('managedCoreUnavailable'))
   }
@@ -337,6 +435,9 @@ async function updateSubscription(body: SubscriptionMutation) {
       subscriptionUrl.value = ''
       subscriptionEnabled.value = true
     }
+    if ((body.action === 'edit' || body.action === 'delete') && body.name === editingSubscription.value) {
+      startSubscriptionEdit('')
+    }
     subscriptionPool.value = await request(subscriptionsUrl)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t('managedCoreUnavailable')
@@ -352,6 +453,39 @@ function addSubscription() {
     enabled: subscriptionEnabled.value,
   })
 }
+
+function startSubscriptionEdit(name: string) {
+  if (name && editingSubscription.value === name) return
+  editingSubscription.value = name
+  subscriptionEditUrl.value = ''
+}
+
+function previewDraft(event: MouseEvent, name: string, url: string) {
+  const button = event.currentTarget as HTMLButtonElement
+  if (button.form?.reportValidity()) {
+    void previewSubscription({ action: 'preview', name, url })
+  }
+}
+
+async function previewSubscription(body: SubscriptionPreviewRequest) {
+  if (previewWorking.value) return
+  previewTarget.value = body
+  previewResult.value = undefined
+  previewError.value = ''
+  previewWorking.value = true
+  previewOpen.value = true
+  try {
+    previewResult.value = await request(subscriptionsUrl, body, 60000)
+  } catch (cause) {
+    previewError.value = cause instanceof Error ? cause.message : t('managedCoreUnavailable')
+  } finally {
+    previewWorking.value = false
+  }
+}
+
+watch(previewOpen, (open) => {
+  if (!open) previewTarget.value = undefined
+})
 
 onMounted(refresh)
 useIntervalFn(() => { if (state.value || job.value) void refresh() }, 1500)

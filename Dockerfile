@@ -20,12 +20,12 @@ RUN apk add --no-cache ca-certificates curl python3 py3-yaml py3-jsonschema tzda
 COPY --from=webserver /usr/bin/caddy /usr/bin/caddy
 COPY --from=managed-ui /build/dist/ /srv/
 COPY panel/Caddyfile.managed /etc/caddy/Caddyfile
-COPY panel/*.py /opt/stack/panel/
+COPY panel/*.py panel/mihomo-base.yaml /opt/stack/panel/
 COPY panel/panelctl /usr/local/bin/panelctl
 COPY tools/*.py /opt/stack/tools/
 COPY schemas /opt/stack/schemas/
 COPY rules /opt/stack/rules/
-ENV PYTHONPATH=/opt/stack PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 XDG_DATA_HOME=/tmp/caddy-data
+ENV DATA_DIR=/data PYTHONPATH=/opt/stack PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 XDG_DATA_HOME=/tmp/caddy-data
 WORKDIR /opt/stack
 CMD ["python3", "-m", "panel.manager"]
 

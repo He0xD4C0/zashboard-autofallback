@@ -39,9 +39,31 @@
       </div>
     </template>
 
-    <template v-if="hasVisibleActions">
+    <template v-if="showManagedPolicy || hasVisibleActions">
       <div class="settings-section-label">{{ $t('settingsSectionCoreOperations') }}</div>
       <div class="settings-grid">
+        <SettingItem
+          v-if="showManagedPolicy"
+          :setting-key="k.managedAutoFallback"
+        >
+          <label for="managed-auto-fallback" class="setting-item-label">
+            {{ $t('managedAutoFallback') }}
+            <span id="managed-auto-fallback-description" class="setting-item-summary">
+              {{ $t(managedPolicyLoadFailed ? 'managedCoreUnavailable' : 'managedAutoFallbackDescription') }}
+            </span>
+          </label>
+          <input
+            id="managed-auto-fallback"
+            type="checkbox"
+            role="switch"
+            class="toggle"
+            aria-describedby="managed-auto-fallback-description"
+            :aria-label="$t('managedAutoFallback')"
+            :checked="managedAutoFallback"
+            :disabled="!managedPolicyAvailable || managedPolicySaving"
+            @change="handlerAutoFallbackChange"
+          />
+        </SettingItem>
         <SettingItem
           v-for="action in backendActions"
           :key="action.key"
@@ -188,6 +210,13 @@
 import { can } from '@/assembly/backend'
 import { daeCapabilities } from '@/assembly/capabilities'
 import { configs, updateConfigs } from '@/assembly/config'
+import {
+  managedAutoFallback,
+  managedPolicyAvailable,
+  managedPolicyLoadFailed,
+  managedPolicySaving,
+  setManagedAutoFallback,
+} from '@/assembly/managed-policy'
 import { coreBrand, isCoreUpdateAvailable } from '@/assembly/version'
 import BackendVersion from '@/components/common/BackendVersion.vue'
 import SelectInput, { type SelectOption } from '@/components/common/SelectInput.vue'
@@ -211,6 +240,7 @@ import { computed } from 'vue'
 const k = BACKEND_ITEM_KEYS
 
 const isVisibleBackendSwitch = useIsSettingVisible(k.backend)
+const isVisibleManagedPolicy = useIsSettingVisible(k.managedAutoFallback)
 const isVisiblePorts = useIsSettingVisible(k.ports)
 const isVisibleTunMode = useIsSettingVisible(k.tunMode)
 const isVisibleTunStack = useIsSettingVisible(k.tunStack)
@@ -230,6 +260,9 @@ const canShowTunStack = computed(
 
 const hasVisibleActions = computed(() =>
   backendActions.value.some((action) => isSettingVisible(action.key)),
+)
+const showManagedPolicy = computed(
+  () => isManagedBackend(activeBackend.value) && isVisibleManagedPolicy.value,
 )
 const showDaeRuntime = computed(
   () =>
@@ -277,6 +310,17 @@ const hasVisibleItems = computed(
     showDnsDiagnostics.value,
 )
 
+const handlerAutoFallbackChange = async (event: Event) => {
+  const input = event.currentTarget as HTMLInputElement
+  const enabled = input.checked
+  input.checked = managedAutoFallback.value
+
+  try {
+    await setManagedAutoFallback(enabled)
+  } catch (error) {
+    notifyRequestError(error)
+  }
+}
 const handlerCheckUpgradeCoreChange = () => {
   if (!checkUpgradeCore.value) {
     autoUpgradeCore.value = false

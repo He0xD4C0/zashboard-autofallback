@@ -5,6 +5,7 @@ import json
 import socket
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -62,7 +63,6 @@ class RuleSourceTests(unittest.TestCase):
             with self.subTest(rule=rule), self.assertRaisesRegex(ValueError, "local rule on line 1"):
                 rulesets.validate_local_rules([rule])
 
-
     def test_legacy_targets_converge_to_single_exit(self):
         config = {
             "proxies": [{"name": "node"}],
@@ -71,7 +71,6 @@ class RuleSourceTests(unittest.TestCase):
                 {"name": "AI出口", "type": "fallback", "proxies": ["node"]},
                 {"name": "legacy", "type": "select", "proxies": ["node"]},
             ],
-            "sniffer": merge.SNIFFER, "dns": merge.DNS_OVERRIDE,
             "rules": [
                 *(rule.replace(",出口", ",AI出口") if rule in merge.AI_RULES else rule
                   for rule in merge.PINNED_RULES),
@@ -252,8 +251,12 @@ class RuleTransactionTests(unittest.TestCase):
             config.write_text(rulesets.encode({
                 "proxies": [{"name": "node"}],
                 "proxy-groups": [{"name": "出口", "proxies": ["node"]}],
-                "rules": [*merge.PINNED_RULES, local, upstream, subscription, "MATCH,出口"],
+                "rules": [*merge.PINNED_RULES, local, fixed, upstream, subscription, "MATCH,出口"],
             }))
+
+            with patch.object(merge, "API_SECRET", "fixture"):
+                merge.restore(config)
+            self.assertEqual(yaml.safe_load(config.read_text())["rules"].count(fixed), 1)
 
             replacement = "DOMAIN,new.example,DIRECT"
 
@@ -303,3 +306,90 @@ class RuleTransactionTests(unittest.TestCase):
                 rulesets.recover()
             self.assertEqual(config.read_text(), "previous configuration")
             self.assertFalse(journal.exists())
+
+
+class RuleProviderRefreshTests(unittest.TestCase):
+    def setUp(self):
+        cleanup = ExitStack()
+        self.addCleanup(cleanup.close)
+        root = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
+        self.active = root / "active.yaml"
+        self.config = root / "config.yaml"
+        self.candidate = root / "candidate.yaml"
+        self.cache = root / "cache"
+        self.provider_url = "https://example.com/games.list"
+        self.payload = "old-game.example\n"
+        game_provider = {
+            "type": "http", "behavior": "domain", "format": "text", "url": self.provider_url,
+        }
+        subscription = {
+            "type": "file", "behavior": "domain", "format": "text",
+            "path": "rule-providers/subscription/Games",
+        }
+        subscription_file = self.cache / subscription["path"]
+        subscription_file.parent.mkdir(parents=True)
+        subscription_file.write_text("subscription.example\n")
+        game_rules = ["RULE-SET,Games,DIRECT", "IP-CIDR,192.0.2.10/32,DIRECT,no-resolve"]
+        self.config.write_text(rulesets.encode({
+            "rules": [*game_rules, "RULE-SET,subscription-Games,出口", "MATCH,出口"],
+            "rule-providers": {"Games": game_provider, "subscription-Games": subscription},
+        }))
+        cleanup.enter_context(patch.multiple(rulesets, ACTIVE=self.active, CACHE=self.cache))
+        cleanup.enter_context(patch.object(rulesets.rules, "validate_bundle"))
+        self.clock = cleanup.enter_context(patch.object(rulesets.rules.time, "time", return_value=1_000_000))
+        self.fetch = cleanup.enter_context(patch.object(rulesets, "get", side_effect=self.download))
+        rulesets.rules.prepare(self.config, self.cache, fetch=rulesets.fetch_provider)
+        self.installed = rulesets.rules.read_config(self.config)
+        self.active.write_text(rulesets.encode({
+            "source": "https://example.com/rules.yaml", "rules": game_rules,
+            "rule-providers": {
+                "Games": game_provider,
+                "Unused": {**game_provider, "url": "https://example.com/unused.list"},
+            },
+            "pinned-providers": {"Games": self.installed["rule-providers"]["Games"]},
+        }))
+        self.original_config = self.config.read_bytes()
+        self.original_active = self.active.read_bytes()
+        self.fetch.reset_mock()
+
+    def download(self, url, path, _limit):
+        self.assertEqual(url, self.provider_url)
+        path.write_text(self.payload)
+
+    def test_refresh_updates_only_required_curated_providers(self):
+        self.clock.return_value += 86400
+        self.payload = "new-game.example\n"
+
+        self.assertTrue(rulesets.stage_provider_refresh(self.config, self.candidate))
+
+        staged = rulesets.rules.read_config(self.candidate)
+        game = staged["rule-providers"]["Games"]
+        old_game = self.installed["rule-providers"]["Games"]
+        self.assertEqual(staged, {
+            **self.installed,
+            "rule-providers": {**self.installed["rule-providers"], "Games": game},
+        })
+        self.assertNotEqual(game["path"], old_game["path"])
+        self.assertEqual((self.cache / game["path"]).read_text(), self.payload)
+        self.assertEqual((self.cache / old_game["path"]).read_text(), "old-game.example\n")
+        self.fetch.assert_called_once()
+        self.assertEqual(self.config.read_bytes(), self.original_config)
+        self.assertEqual(self.active.read_bytes(), self.original_active)
+
+    def test_fresh_verified_bundle_avoids_a_second_download(self):
+        self.clock.return_value += 3600
+
+        self.assertFalse(rulesets.stage_provider_refresh(self.config, self.candidate))
+
+        self.fetch.assert_not_called()
+
+    def test_stale_bundle_download_failure_leaves_installed_files_unchanged(self):
+        self.clock.return_value += 86400
+        self.fetch.side_effect = OSError("offline")
+
+        with self.assertRaisesRegex(ValueError, "rule provider download failed: Games"):
+            rulesets.stage_provider_refresh(self.config, self.candidate)
+
+        self.fetch.assert_called_once()
+        self.assertEqual(self.config.read_bytes(), self.original_config)
+        self.assertEqual(self.active.read_bytes(), self.original_active)

@@ -13,6 +13,11 @@
 		path /configs /configs/
 	}
 	respond @managedConfig 405
+	@selection {
+		method PUT DELETE
+		path /proxies/*
+	}
+	reverse_proxy @selection 127.0.0.1:9081
 	reverse_proxy 127.0.0.1:9090
 }
 
@@ -21,7 +26,7 @@
 		reverse_proxy 127.0.0.1:9081
 	}
 
-	@manager path /autofallback/core /autofallback/state.json /autofallback/rules /autofallback/subscriptions
+	@manager path /autofallback/core /autofallback/state.json /autofallback/rules /autofallback/subscriptions /autofallback/policy
 	handle @manager {
 		reverse_proxy 127.0.0.1:9081
 	}
