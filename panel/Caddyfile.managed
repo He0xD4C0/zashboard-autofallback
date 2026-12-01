@@ -22,6 +22,9 @@
 }
 
 :8080 {
+	@diagnosticEntry path /diagnostics /diagnostics/
+	redir @diagnosticEntry /#/diagnostics 302
+
 	handle /healthz {
 		reverse_proxy 127.0.0.1:9081
 	}
@@ -37,8 +40,14 @@
 		}
 	}
 
+	handle /assets/* {
+		root * /srv
+		file_server
+	}
+
 	handle {
 		root * /srv
+		header Cache-Control "no-cache"
 		try_files {path} /index.html
 		file_server
 	}

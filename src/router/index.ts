@@ -1,11 +1,13 @@
 import { ROUTE_NAME } from '@/constant'
+import { isManagedBackend, isManagedPanel } from '@/helper/managed-core'
 import { resolvePageTransition } from '@/helper/page-transition'
-import { isManagedPanel } from '@/helper/managed-core'
 import { getLabelFromBackend } from '@/helper/utils'
 import { i18n } from '@/i18n'
 import { language } from '@/store/settings'
 import { activeBackend } from '@/store/setup'
 import ConnectionsPage from '@/views/ConnectionsPage.vue'
+import DiagnosticsPage from '@/views/DiagnosticsPage.vue'
+import ExitsPage from '@/views/ExitsPage.vue'
 import HomePage from '@/views/HomePage.vue'
 import LogsPage from '@/views/LogsPage.vue'
 import OverviewPage from '@/views/OverviewPage.vue'
@@ -21,12 +23,17 @@ const childrenRouter = [
   {
     path: 'diagnostics',
     name: ROUTE_NAME.diagnostics,
-    component: () => import('@/views/DiagnosticsPage.vue'),
+    component: DiagnosticsPage,
   },
   {
     path: 'proxies',
     name: ROUTE_NAME.proxies,
     component: ProxiesPage,
+  },
+  {
+    path: 'exits',
+    name: ROUTE_NAME.exits,
+    component: ExitsPage,
   },
   {
     path: 'overview',
@@ -53,22 +60,33 @@ const childrenRouter = [
     name: ROUTE_NAME.settings,
     component: SettingsPage,
   },
+  ...(isManagedPanel
+    ? [
+        {
+          path: 'core',
+          name: 'managed-core',
+          component: () => import('@/views/ManagedCorePage.vue'),
+        },
+      ]
+    : []),
 ]
+
+const defaultPage = () => ({
+  name:
+    isManagedPanel && (!activeBackend.value || isManagedBackend(activeBackend.value))
+      ? ROUTE_NAME.proxies
+      : ROUTE_NAME.exits,
+})
 
 const router = createRouter({
   history: createWebHashHistory(import.meta.env.BASE_URL),
   routes: [
     {
       path: '/',
-      redirect: ROUTE_NAME.proxies,
+      redirect: defaultPage,
       component: HomePage,
       children: childrenRouter,
     },
-    ...(isManagedPanel ? [{
-      path: '/core',
-      name: 'managed-core',
-      component: () => import('@/views/ManagedCorePage.vue'),
-    }] : []),
     {
       path: '/setup',
       name: ROUTE_NAME.setup,
@@ -76,7 +94,7 @@ const router = createRouter({
     },
     {
       path: '/:catchAll(.*)',
-      redirect: ROUTE_NAME.proxies,
+      redirect: defaultPage,
     },
   ],
 })
@@ -84,17 +102,35 @@ const router = createRouter({
 const title = useTitle('zashboard')
 const setTitleByName = (name: string | symbol | undefined) => {
   if (typeof name === 'string' && activeBackend.value) {
-    title.value = `${getLabelFromBackend(activeBackend.value)} | ${i18n.global.t(name)}`
+    title.value = `${getLabelFromBackend(activeBackend.value)} | ${i18n.global.t(name === 'managed-core' ? 'managedCore' : name)}`
   } else {
     title.value = 'zashboard'
   }
 }
 
 router.beforeEach((to, from) => {
+  if (!isManagedPanel && to.name === ROUTE_NAME.proxies) {
+    return { name: ROUTE_NAME.exits, query: to.query, hash: to.hash }
+  }
+  if (
+    to.name === ROUTE_NAME.settings &&
+    (to.query.section === 'overviewSettings' || to.query.scrollTo === 'overviewSettings')
+  ) {
+    return { name: ROUTE_NAME.diagnostics, hash: '#diagnostics-overview' }
+  }
   resolvePageTransition(to, from)
 
   if (!activeBackend.value && to.name !== ROUTE_NAME.setup && to.name !== 'managed-core') {
-    router.push({ name: ROUTE_NAME.setup, query: to.query })
+    return {
+      name: ROUTE_NAME.setup,
+      query: {
+        ...to.query,
+        ...(to.name === ROUTE_NAME.diagnostics && {
+          returnTo: ROUTE_NAME.diagnostics,
+          ...(to.hash === '#diagnostics-overview' && { returnHash: to.hash }),
+        }),
+      },
+    }
   }
 })
 

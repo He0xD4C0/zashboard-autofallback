@@ -1,5 +1,5 @@
 /*
- * 代理页在「大量代理组 / 节点」下的渲染基准(issue #784)。
+ * 出口页在「大量代理组 / 节点」下的渲染基准(issue #784)。
  *
  *   pnpm build && node test/bench.mjs --groups 150 --nodes 60 --cpu 10
  *
@@ -41,7 +41,7 @@ const viewport = {
 }
 
 const measureOnce = async (harness) => {
-  const page = await harness.openProxiesPage({ cpuThrottling, viewport })
+  const page = await harness.openExitsPage({ cpuThrottling, viewport })
   const firstPaint = await page.waitForCards(1)
 
   if (firstPaint === null) {

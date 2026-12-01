@@ -98,7 +98,7 @@ export const useSwipeRouter = () => {
     return flatten(
       renderRoutes.value.map((r): SwipeEntry[] => {
         if (swipeInTabs.value) {
-          if (r === ROUTE_NAME.proxies && proxyProviederList.value.length > 0) {
+          if (r === ROUTE_NAME.exits && proxyProviederList.value.length > 0) {
             return Object.values(PROXY_TAB_TYPE).map((tab) => ({
               routeName: r,
               isActive: () => route.name === r && proxiesTabShow.value === tab,

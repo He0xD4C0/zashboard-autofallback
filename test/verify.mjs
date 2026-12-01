@@ -1,5 +1,5 @@
 /*
- * 代理页的行为冒烟:确认那些为「组很多」做的优化没有把功能改坏。
+ * 出口页的行为冒烟:确认那些为「组很多」做的优化没有把功能改坏。
  *
  *   pnpm build && node test/verify.mjs
  *
@@ -49,7 +49,7 @@ const harness = await startHarness({
 
 try {
   section('虚拟滚动')
-  const page = await harness.openProxiesPage()
+  const page = await harness.openExitsPage()
 
   await page.waitForCards(1)
   await sleep(1500)
@@ -147,7 +147,7 @@ try {
   const anchorBeforeRouteChange = await pageAnchor()
   await page.evaluate(`location.hash = '#/connections'`)
   await sleep(1500)
-  await page.evaluate(`location.hash = '#/proxies'`)
+  await page.evaluate(`location.hash = '#/exits'`)
   await sleep(2500)
 
   const restoredAnchor = await pageAnchor()
@@ -264,7 +264,7 @@ try {
   // ③ 整体替换 proxyMap:后端测速模式走 fetchProxies 拉一份新的回来
   await harness.setMockControl({ stableLatency: false, latencyDelayMs: 0 })
 
-  const corePage = await harness.openProxiesPage({ settings: { 'config/speedtest-mode': 'core' } })
+  const corePage = await harness.openExitsPage({ settings: { 'config/speedtest-mode': 'core' } })
 
   await corePage.waitForCards(1)
   await sleep(1500)
@@ -303,7 +303,7 @@ try {
   })
   await harness.setMockControl({ stableLatency: true, latencyDelayMs: 0, latencyValue: 999 })
 
-  const scrollPage = await harness.openProxiesPage({
+  const scrollPage = await harness.openExitsPage({
     viewport: { width: 390, height: 844, mobile: true },
     settings: {
       'config/two-columns': 'false',

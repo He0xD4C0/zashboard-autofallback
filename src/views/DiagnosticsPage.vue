@@ -13,12 +13,20 @@
       </button>
     </header>
 
-    <p
+    <div
       v-if="!localBackend"
-      role="status"
+      class="space-y-3"
     >
-      {{ t('diagnosticBackend') }}
-    </p>
+      <p role="status">{{ t('diagnosticBackend') }}</p>
+      <button
+        v-if="isManagedPanel"
+        type="button"
+        class="btn min-h-11"
+        @click="connectPanel"
+      >
+        {{ t('diagnosticConnectPanel') }}
+      </button>
+    </div>
     <div
       v-else
       class="space-y-6"
@@ -43,9 +51,9 @@
           <RouterLink
             v-if="isManagedPanel && routing?.source === 'panel'"
             class="btn min-h-11"
-            :to="managedNodesRoute"
+            :to="{ name: ROUTE_NAME.proxies }"
           >
-            {{ t('managedManageNodes') }}
+            {{ t('managedChooseProxyNode') }}
           </RouterLink>
         </div>
         <ul
@@ -269,22 +277,21 @@
         {{ t('diagnosticMissing') }}
       </p>
     </div>
+    <DiagnosticsOverview />
   </main>
 </template>
 
 <script setup lang="ts">
-import {
-  isManagedPanel,
-  isSameOriginMihomoBackend,
-  managedNodesRoute,
-  managedNodesUrl,
-} from '@/helper/managed-core'
-import { activeBackend } from '@/store/setup'
+import DiagnosticsOverview from '@/components/diagnostics/DiagnosticsOverview.vue'
+import { isManagedPanel, isSameOriginMihomoBackend, managedNodesUrl } from '@/helper/managed-core'
+import { ROUTE_NAME } from '@/constant'
+import { activeBackend, backendList, setActiveBackend } from '@/store/setup'
 import type { ManagedNodesState } from '@/types/managed-panel'
 import { ChevronLeftIcon, ChevronRightIcon } from '@heroicons/vue/24/outline'
 import { useIntervalFn, useResizeObserver } from '@vueuse/core'
 import { computed, onBeforeUnmount, ref, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 
 type Platform = {
   score: number | null
@@ -331,6 +338,7 @@ type CurrentRouting =
   { source: 'panel'; state: ManagedNodesState } | { source: 'mihomo'; groups: RouteRows }
 
 const { t, locale } = useI18n()
+const router = useRouter()
 const api = new URL('./mihomo-api/', window.location.href)
 const snapshot = ref<Snapshot | null>(null)
 const routing = ref<CurrentRouting>()
@@ -352,6 +360,18 @@ let scoresDrag: { pointer: number; x: number; y: number; scrollLeft: number } | 
 const localBackend = computed(() =>
   isSameOriginMihomoBackend(activeBackend.value) ? activeBackend.value : undefined,
 )
+
+function connectPanel() {
+  const panel = backendList.value.find(isSameOriginMihomoBackend)
+  if (panel) {
+    setActiveBackend(panel.uuid)
+  } else {
+    void router.push({
+      name: ROUTE_NAME.setup,
+      query: { panel: '1', returnTo: ROUTE_NAME.diagnostics },
+    })
+  }
+}
 
 const routes = computed<RouteRows>(() => {
   const current = routing.value

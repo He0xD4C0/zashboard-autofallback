@@ -1,5 +1,5 @@
 /*
- * 把「mock 后端 + 静态服务(dist) + headless Chrome + 打开代理页」串成一件事。
+ * 把「mock 后端 + 静态服务(dist) + headless Chrome + 打开出口页」串成一件事。
  * bench 与 verify 都从这里起步,免得各写一份启动流程。
  */
 import { existsSync } from 'node:fs'
@@ -32,10 +32,9 @@ export const startHarness = async ({
   const browser = await connectBrowser(debuggingPort)
 
   /*
-   * 直接开 #/proxies?hostname=... 是不行的:没有后端时路由守卫会先跳到 /setup,
-   * hash 上的 query 在这一跳里就丢了。所以先落地 localStorage 再进代理页。
+   * 先保存 mock 后端和测试设置，再打开出口页。统计从出口页开始导航时计时。
    */
-  const openProxiesPage = async ({ cpuThrottling = 1, viewport = {}, settings = {} } = {}) => {
+  const openExitsPage = async ({ cpuThrottling = 1, viewport = {}, settings = {} } = {}) => {
     const page = await browser.newPage({ cpuThrottling, ...viewport })
 
     await page.goto(app.url)
@@ -81,21 +80,21 @@ export const startHarness = async ({
       throw new Error('后端配置没写进 localStorage,seed 逻辑或存储键可能变了')
     }
 
-    // 计时起点定在这里:seed 与冷启动不算用户的等待,「刷新代理页到看见卡片」才是
+    // 计时起点定在这里:seed 与冷启动不算用户的等待,「刷新出口页到看见卡片」才是
     const navigationStartedAt = Date.now()
 
-    await page.goto(`${app.url}/#/proxies`)
+    await page.goto(`${app.url}/#/exits`)
     await page.reload()
 
-    const proxiesPage = withProxiesHelpers(page)
+    const exitsPage = withProxiesHelpers(page)
 
-    proxiesPage.navigationStartedAt = navigationStartedAt
+    exitsPage.navigationStartedAt = navigationStartedAt
     // 起不来就当场说清楚:多半是 dist 太旧、mock 没连上,或者路由守卫把页面留在了 /setup
     // 轮询间隔放宽些:限速跑基准时,每次 evaluate 都在跟被测页面抢主线程
     const ready = await waitFor(
       async () =>
         await page.evaluate(
-          `Boolean(document.querySelector('.overflow-y-scroll')) && location.hash.includes('proxies')`,
+          `Boolean(document.querySelector('.overflow-y-scroll')) && location.hash === '#/exits'`,
         ),
       { timeout: 30000, interval: 200 },
     )
@@ -105,16 +104,16 @@ export const startHarness = async ({
       const text = await page.evaluate('document.body.innerText.slice(0, 200)')
 
       await page.close()
-      throw new Error(`代理页没能打开(${href})\n页面上是:${text.replace(/\n/g, ' | ')}`)
+      throw new Error(`出口页没能打开(${href})\n页面上是:${text.replace(/\n/g, ' | ')}`)
     }
 
-    return proxiesPage
+    return exitsPage
   }
 
   return {
     mock,
     app,
-    openProxiesPage,
+    openExitsPage,
     setMockControl: (control) =>
       fetch(`${mock.url}/__mock/control`, {
         method: 'POST',
@@ -129,7 +128,7 @@ export const startHarness = async ({
   }
 }
 
-// 代理页上反复要问的那几个问题,集中在这里
+// 出口页上反复要问的那几个问题,集中在这里
 const withProxiesHelpers = (page) => {
   const helpers = {
     groupCardCount: () => page.evaluate(`document.querySelectorAll('[data-group-name]').length`),

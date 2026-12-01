@@ -144,7 +144,7 @@ const run = async (
       assert.notEqual(
         await waitFor(() =>
           page.evaluate(
-            `location.hash.includes('proxies') && !!localStorage.getItem('setup/active-uuid')`,
+            `location.hash === '#/exits' && !!localStorage.getItem('setup/active-uuid')`,
           ),
         ),
         null,
@@ -244,6 +244,7 @@ try {
     ['search before #/setup', `?${explicit(mock.port)}#/setup`],
     ['search before #/proxies', `?${explicit(mock.port)}#/proxies`],
     ['hash query on #/proxies', `#/proxies?${explicit(mock.port)}`],
+    ['hash query on #/exits', `#/exits?${explicit(mock.port)}`],
     ['hash query on #/', `#/?${explicit(mock.port)}`],
     ['index.html with search', `index.html?${explicit(mock.port)}#/setup`],
   ]) {

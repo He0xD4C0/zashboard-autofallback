@@ -1,7 +1,8 @@
 <template>
   <div
-    class="home-page bg-base-200 flex size-full"
+    class="home-page bg-base-200 flex size-full min-w-0"
     :class="sidebarLayoutCollapsed ? 'sidebar-collapsed' : 'sidebar-expanded'"
+    :inert="toolsOpen"
   >
     <div
       v-if="!isMiddleScreen"
@@ -10,12 +11,28 @@
     >
       <SideBar
         class="absolute inset-y-0 left-0"
+        :routes="primaryRoutes"
         @transitionend="syncSidebarLayoutState"
-      />
+      >
+        <template v-if="!showToolsSidebar" #tools>
+          <button
+            type="button"
+            class="btn btn-sm h-auto min-h-11 w-full gap-1.5 px-2 py-2"
+            :class="isSidebarCollapsed ? 'flex-col text-xs' : 'justify-start'"
+            aria-haspopup="dialog"
+            :aria-label="t('shellToolsSettings')"
+            :aria-expanded="toolsOpen"
+            @click="openTools"
+          >
+            <WrenchScrewdriverIcon class="size-5 shrink-0" aria-hidden="true" />
+            <span class="leading-tight wrap-anywhere">{{ t('shellToolsSettings') }}</span>
+          </button>
+        </template>
+      </SideBar>
     </div>
     <RouterView v-slot="{ Component, route }">
       <div
-        class="relative flex-1 overflow-hidden"
+        class="relative min-w-0 flex-1 overflow-hidden"
         ref="swiperRef"
       >
         <div
@@ -33,21 +50,23 @@
 
         <template v-if="isMiddleScreen">
           <nav
-            class="tab-bar absolute right-3 left-3 z-30"
+            class="tab-bar absolute z-30"
+            :aria-label="t('shellNavigation')"
             :style="{
               bottom: 'calc(var(--spacing) * 2 + env(safe-area-inset-bottom))',
-              '--tab-count': renderRoutes.length,
-              '--tab-index': Math.max(renderRoutes.indexOf(route.name as ROUTE_NAME), 0),
+              '--tab-count': primaryRoutes.length + 1,
+              '--tab-index': tabIndex,
             }"
             ref="dockRef"
           >
             <span
-              v-if="renderRoutes.includes(route.name as ROUTE_NAME)"
+              v-if="tabIndex >= 0"
               class="tab-bar-indicator"
             />
             <button
-              v-for="r in renderRoutes"
+              v-for="r in primaryRoutes"
               :key="r"
+              type="button"
               @click="router.push({ name: r, replace: true })"
               class="tab-bar-item"
               :aria-current="r === route.name ? 'page' : undefined"
@@ -55,10 +74,23 @@
               <component
                 :is="ROUTE_ICON_MAP[r]"
                 class="tab-bar-icon"
+                aria-hidden="true"
               />
               <span class="tab-bar-label">
                 {{ $t(r) }}
               </span>
+            </button>
+            <button
+              type="button"
+              class="tab-bar-item"
+              :class="{ 'tab-bar-tools-active': isToolsRoute }"
+              aria-haspopup="dialog"
+              :aria-label="t('shellToolsSettings')"
+              :aria-expanded="toolsOpen"
+              @click="openTools"
+            >
+              <WrenchScrewdriverIcon class="tab-bar-icon" aria-hidden="true" />
+              <span class="tab-bar-label">{{ t('shellTools') }}</span>
             </button>
           </nav>
           <div
@@ -78,30 +110,76 @@
         </template>
       </div>
     </RouterView>
+    <aside
+      v-if="showToolsSidebar"
+      class="border-base-300/50 bg-base-200 w-60 shrink-0 overflow-y-auto overscroll-contain border-s px-2 py-4"
+      :aria-label="t('shellToolsSettings')"
+    >
+      <ToolsDirectory />
+    </aside>
+    <DialogWrapper v-if="!showToolsSidebar" v-model="toolsOpen" :title="t('shellToolsSettings')">
+      <ToolsDirectory @navigate="toolsOpen = false" />
+    </DialogWrapper>
   </div>
 </template>
 
 <script setup lang="ts">
 import { isBackendAvailable } from '@/assembly/probe'
 import { startBackendSession } from '@/assembly/session'
+import DialogWrapper from '@/components/common/DialogWrapper.vue'
 import SideBar from '@/components/sidebar/SideBar.vue'
+import ToolsDirectory from '@/components/sidebar/ToolsDirectory.vue'
 import { dockTop } from '@/helper/padding-views'
 import { checkUIUpdate } from '@/assembly/version'
 import { pageTransitionMode, pageTransitionName } from '@/helper/page-transition'
 import { useSwipeRouter } from '@/composables/use-swipe-router'
 import { ROUTE_ICON_MAP, ROUTE_NAME } from '@/constant'
 import { renderRoutes } from '@/helper'
-import { isMiddleScreen } from '@/helper/utils'
+import { isMiddleScreen, isWideWorkspace } from '@/helper/utils'
 import { fetchProxies } from '@/assembly/proxies'
 import { isSidebarCollapsed } from '@/store/settings'
 import { activeBackend, activeUuid } from '@/store/setup'
+import { WrenchScrewdriverIcon } from '@heroicons/vue/24/outline'
 import { useDocumentVisibility, useElementBounding } from '@vueuse/core'
-import { ref, watch } from 'vue'
-import { RouterView, useRouter } from 'vue-router'
+import { computed, nextTick, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { RouterView, useRoute, useRouter } from 'vue-router'
 
+const { t } = useI18n()
+const route = useRoute()
 const router = useRouter()
 const { swiperRef, pageRef, onPageBeforeLeave } = useSwipeRouter()
 const sidebarLayoutCollapsed = ref(isSidebarCollapsed.value)
+const showToolsSidebar = isWideWorkspace
+const toolsOpen = ref(false)
+const primaryRoutes = computed(() =>
+  renderRoutes.value.filter((name) => name !== ROUTE_NAME.settings && name !== ROUTE_NAME.overview),
+)
+const isToolsRoute = computed(() =>
+  route.name === ROUTE_NAME.settings || route.name === ROUTE_NAME.overview || route.name === 'managed-core',
+)
+const tabIndex = computed(() =>
+  isToolsRoute.value ? primaryRoutes.value.length : primaryRoutes.value.findIndex((name) => name === route.name),
+)
+let toolsTrigger: HTMLElement | undefined
+
+function openTools(event: MouseEvent) {
+  if (event.currentTarget instanceof HTMLElement) toolsTrigger = event.currentTarget
+  toolsOpen.value = true
+}
+
+watch(toolsOpen, async (open) => {
+  if (open) return
+  const trigger = toolsTrigger
+  toolsTrigger = undefined
+  await nextTick()
+  if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+})
+
+watch(showToolsSidebar, (wide) => {
+  if (wide) toolsOpen.value = false
+})
+watch(() => route.fullPath, () => { toolsOpen.value = false })
 
 const dockRef = ref<HTMLDivElement>()
 const { top: dockRefTop } = useElementBounding(dockRef)
@@ -161,9 +239,12 @@ checkUIUpdate().catch(() => {})
 
 <style>
 .tab-bar {
+  --tab-inline-padding: 0.25rem;
   display: flex;
+  inset-inline: 0.75rem;
   height: 3.875rem;
-  padding: 0.25rem;
+  padding-block: 0.25rem;
+  padding-inline: var(--tab-inline-padding);
   border-radius: 9999px;
   background-color: color-mix(in oklab, var(--color-base-100) 20%, transparent);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
@@ -175,12 +256,19 @@ checkUIUpdate().catch(() => {})
     inset 0 0 0 1px color-mix(in srgb, white 6%, transparent);
 }
 
+@media (max-width: 24rem) {
+  .tab-bar {
+    --tab-inline-padding: 0.125rem;
+    inset-inline: 0.125rem;
+  }
+}
+
 .tab-bar-indicator {
   position: absolute;
   top: 0.25rem;
   bottom: 0.25rem;
-  left: 0.25rem;
-  width: calc((100% - 0.5rem) / var(--tab-count));
+  inset-inline-start: var(--tab-inline-padding);
+  width: calc((100% - 2 * var(--tab-inline-padding)) / var(--tab-count));
   border-radius: 9999px;
   background-color: color-mix(in srgb, var(--color-base-content) 9%, transparent);
   transform: translateX(calc(100% * var(--tab-index)));
@@ -212,7 +300,8 @@ checkUIUpdate().catch(() => {})
   transform: scale(0.92);
 }
 
-.tab-bar-item[aria-current='page'] {
+.tab-bar-item[aria-current='page'],
+.tab-bar-tools-active {
   color: var(--color-primary);
 }
 
@@ -238,7 +327,8 @@ checkUIUpdate().catch(() => {})
   white-space: nowrap;
 }
 
-.tab-bar-item[aria-current='page'] .tab-bar-label {
+.tab-bar-item[aria-current='page'] .tab-bar-label,
+.tab-bar-tools-active .tab-bar-label {
   font-weight: 600;
 }
 

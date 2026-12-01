@@ -63,7 +63,6 @@ export function applyMinimalPreset(): void {
     } else if (
       key.includes('displayAllFeatures') ||
       key.includes('IPInfoAPI') ||
-      key.includes('numberOfChartsInSidebar') ||
       key.includes('proxyGroupIconSize') ||
       key.includes('proxyGroupIconMargin') ||
       key.includes('proxyPreviewType') ||
@@ -84,7 +83,7 @@ export function applyMinimalPreset(): void {
 
 export function moveSettingsCategory(key: SETTINGS_MENU_KEY, direction: -1 | 1): void {
   const order = [
-    ...settingsMenuOrder.value,
+    ...settingsMenuOrder.value.filter((item) => DEFAULT_SETTINGS_MENU_ORDER.includes(item)),
     ...DEFAULT_SETTINGS_MENU_ORDER.filter((item) => !settingsMenuOrder.value.includes(item)),
   ]
   const from = order.indexOf(key)

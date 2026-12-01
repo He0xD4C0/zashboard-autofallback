@@ -44,7 +44,11 @@
         {{ $t('manageBackends') }}
       </button>
 
-      <RouterLink v-if="isManagedPanel" :to="{ name: 'managed-core' }" class="btn btn-ghost btn-sm">
+      <RouterLink
+        v-if="isManagedPanel"
+        :to="{ name: 'managed-core' }"
+        class="btn btn-ghost btn-sm"
+      >
         {{ $t('managedCore') }}
       </RouterLink>
 
@@ -64,15 +68,14 @@ import DashboardSettings from '@/components/common/DashboardSettings.vue'
 import ReachabilityIndicator from '@/components/common/ReachabilityIndicator.vue'
 import BackendForm from '@/components/settings/backend/BackendForm.vue'
 import LanguageSelect from '@/components/settings/general/LanguageSelect.vue'
-import { ROUTE_NAME } from '@/constant'
 import { syncSettingsFromCore } from '@/helper/auto-import-settings'
 import { useBackendReachability } from '@/composables/use-backend-reachability'
 import { describeProbeFailure } from '@/helper/connectivity'
-import { isManagedPanel } from '@/helper/managed-core'
+import { isManagedPanel, managedControllerPath, setupDestination } from '@/helper/managed-core'
 import { showNotification } from '@/helper/notification'
 import { getBackendFromUrl, getBackendProbeUrl, getOriginBackend } from '@/helper/utils'
 import router from '@/router'
-import { addBackend, backendList, openBackendManager } from '@/store/setup'
+import { activeBackend, addBackend, backendList, openBackendManager } from '@/store/setup'
 import type { Backend, BackendType } from '@/types'
 import { computed, ref, watch } from 'vue'
 
@@ -89,10 +92,18 @@ const defaultForm: SetupForm = {
 }
 
 const urlBackend = getBackendFromUrl()
-const origin = !urlBackend && backendList.value.length === 0 ? getOriginBackend() : null
-const originBackend = isManagedPanel && origin
-  ? { ...origin, secondaryPath: origin.secondaryPath || '/mihomo-api' }
-  : origin
+const connectPanel = isManagedPanel && router.currentRoute.value.query.panel === '1'
+const origin =
+  !urlBackend && (connectPanel || backendList.value.length === 0) ? getOriginBackend() : null
+const originBackend =
+  isManagedPanel && origin
+    ? {
+        ...origin,
+        secondaryPath: connectPanel
+          ? managedControllerPath
+          : origin.secondaryPath || managedControllerPath,
+      }
+    : origin
 const form = ref<SetupForm>({ ...(originBackend ?? defaultForm) })
 
 const reachability = useBackendReachability(form)
@@ -104,7 +115,7 @@ let detectController: AbortController | null = null
 
 const login = async (backend: SetupForm) => {
   addBackend(backend)
-  await router.push({ name: ROUTE_NAME.proxies })
+  await router.replace(setupDestination(activeBackend.value, router.currentRoute.value.query))
 
   try {
     await syncSettingsFromCore()
@@ -186,6 +197,8 @@ const autoDetect = async (candidates: SetupForm[]) => {
 
 if (urlBackend) {
   handleSubmit(urlBackend)
+} else if (connectPanel && originBackend) {
+  autoDetect([originBackend])
 } else if (backendList.value.length === 0) {
   autoDetect(originBackend ? [originBackend, defaultForm] : [defaultForm])
 }

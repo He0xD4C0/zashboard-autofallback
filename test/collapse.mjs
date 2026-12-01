@@ -7,7 +7,7 @@ import { startHarness } from './lib/harness.mjs'
 const harness = await startHarness({ groups: 30, nodes: 200, connections: 0 })
 
 try {
-  const page = await harness.openProxiesPage({
+  const page = await harness.openExitsPage({
     settings: { 'config/two-columns': 'false', 'cache/collapse-group-map': '{}' },
   })
 

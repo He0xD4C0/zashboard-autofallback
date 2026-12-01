@@ -8,7 +8,7 @@
     <CtrlsBar v-if="!showSideNavigation">
       <div class="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-2 p-2">
         <button
-          v-if="!showMobileIndex"
+          v-if="!isWideWorkspace && !showMobileIndex"
           type="button"
           class="btn btn-circle btn-ghost btn-sm shrink-0"
           :aria-label="$t('back')"
@@ -19,7 +19,7 @@
 
         <div class="flex min-w-0 flex-1 items-center gap-2">
           <span
-            v-if="showMobileIndex || !activeCategory"
+            v-if="showMobileIndex || isWideWorkspace || !activeCategory"
             class="min-w-0 shrink truncate text-base font-semibold"
           >
             {{ $t('settings') }}
@@ -44,18 +44,18 @@
         </div>
 
         <SettingsSearch
-          v-if="showMobileIndex || mobileSearchOpen"
+          v-if="showMobileIndex || isWideWorkspace || mobileSearchOpen"
           :class="[
             'min-w-0 flex-1',
             showMobileIndex && 'order-last w-full flex-none',
-            !showMobileIndex && 'absolute! top-full right-2 left-2 mt-1',
+            !showMobileIndex && !isWideWorkspace && 'absolute! top-full right-2 left-2 mt-1',
           ]"
           @select="openSetting"
           @customize="customizationOpen = true"
         />
 
         <button
-          v-if="!showMobileIndex"
+          v-if="!isWideWorkspace && !showMobileIndex"
           type="button"
           class="btn btn-circle btn-ghost btn-sm shrink-0"
           :class="mobileSearchOpen && 'btn-active'"
@@ -247,7 +247,6 @@ import SelectInput from '@/components/common/SelectInput.vue'
 import BackendSettings from '@/components/settings/backend/BackendSettings.vue'
 import ConnectionsSettings from '@/components/settings/connections/ConnectionsSettings.vue'
 import ZashboardSettings from '@/components/settings/general/ZashboardSettings.vue'
-import OverviewSettings from '@/components/settings/overview/OverviewSettings.vue'
 import ProxiesSettings from '@/components/settings/proxies/ProxiesSettings.vue'
 import SettingsCustomizationDialog from '@/components/settings/SettingsCustomizationDialog.vue'
 import SettingsSearch from '@/components/settings/SettingsSearch.vue'
@@ -259,7 +258,7 @@ import { useSettingsSection } from '@/composables/use-settings-section'
 import { visibleSectionKeys } from '@/helper/settings-section'
 import { SETTINGS_CATEGORIES, SETTINGS_MENU_LABELS } from '@/config/settings-items'
 import { SETTINGS_MENU_KEY } from '@/constant'
-import { getLabelFromBackend, isMiddleScreen, isPWA } from '@/helper/utils'
+import { getLabelFromBackend, isMiddleScreen, isPWA, isWideWorkspace } from '@/helper/utils'
 import { activeBackend, activeUuid } from '@/store/setup'
 import {
   AdjustmentsHorizontalIcon,
@@ -302,7 +301,9 @@ const connectionStatus = computed<ReachabilityStatus>(() => {
 
 const customizationOpen = ref(false)
 const mobileSearchOpen = ref(false)
-const showSideNavigation = computed(() => !isMiddleScreen.value && width.value >= 900)
+const showSideNavigation = computed(
+  () => !isMiddleScreen.value && !isWideWorkspace.value && width.value >= 900,
+)
 const {
   sectionKey: routeSection,
   enterSection,
@@ -316,7 +317,6 @@ const clearPaneAnimation = () => {
 
 const categoryComponents: Record<SETTINGS_MENU_KEY, Component> = {
   [SETTINGS_MENU_KEY.general]: ZashboardSettings,
-  [SETTINGS_MENU_KEY.overview]: OverviewSettings,
   [SETTINGS_MENU_KEY.backend]: BackendSettings,
   [SETTINGS_MENU_KEY.proxies]: ProxiesSettings,
   [SETTINGS_MENU_KEY.connections]: ConnectionsSettings,
@@ -334,11 +334,15 @@ const menuItems = computed(() => {
 })
 
 const activeCategory = computed(() => {
-  const key = routeSection.value ?? (showSideNavigation.value ? menuItems.value[0]?.key : undefined)
+  const key =
+    routeSection.value ??
+    (showSideNavigation.value || isWideWorkspace.value ? menuItems.value[0]?.key : undefined)
   return menuItems.value.find((item) => item.key === key)
 })
 
-const showMobileIndex = computed(() => !showSideNavigation.value && !routeSection.value)
+const showMobileIndex = computed(
+  () => !showSideNavigation.value && !isWideWorkspace.value && !routeSection.value,
+)
 const navItems = computed<NavMenuItem[]>(() =>
   menuItems.value.map((category) => ({
     key: category.key,

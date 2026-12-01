@@ -22,7 +22,6 @@ export type SettingsCategory = {
 export const DEFAULT_SETTINGS_MENU_ORDER = [
   SETTINGS_MENU_KEY.backend,
   SETTINGS_MENU_KEY.general,
-  SETTINGS_MENU_KEY.overview,
   SETTINGS_MENU_KEY.proxies,
   SETTINGS_MENU_KEY.connections,
 ]
@@ -32,7 +31,6 @@ export const SETTINGS_MENU_LABELS: Record<SETTINGS_MENU_KEY, string> = {
   [SETTINGS_MENU_KEY.backend]: 'settingsMenuBackend',
   [SETTINGS_MENU_KEY.proxies]: 'settingsMenuProxies',
   [SETTINGS_MENU_KEY.connections]: 'settingsMenuConnections',
-  [SETTINGS_MENU_KEY.overview]: 'settingsMenuOverview',
 }
 
 export const SETTINGS_CATEGORIES: SettingsCategory[] = [
@@ -289,39 +287,6 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
     ],
   },
   {
-    key: SETTINGS_MENU_KEY.overview,
-    label: 'overviewSettings',
-    description: 'settingsDescriptionOverview',
-    icon: ROUTE_ICON_MAP[ROUTE_NAME.overview],
-    items: [
-      {
-        key: `${SETTINGS_MENU_KEY.overview}.splitOverviewPage`,
-        label: 'splitOverviewPage',
-        section: 'settingsSectionCardsLayout',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.overview}.autoIPCheckWhenStart`,
-        label: 'autoIPCheckWhenStart',
-        section: 'settingsSectionStartupChecks',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.overview}.autoConnectionCheckWhenStart`,
-        label: 'autoConnectionCheckWhenStart',
-        section: 'settingsSectionStartupChecks',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.overview}.showStatisticsWhenSidebarCollapsed`,
-        label: 'showStatisticsWhenSidebarCollapsed',
-        section: 'settingsSectionDesktopSidebar',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.overview}.numberOfChartsInSidebar`,
-        label: 'numberOfChartsInSidebar',
-        section: 'settingsSectionDesktopSidebar',
-      },
-    ],
-  },
-  {
     key: SETTINGS_MENU_KEY.proxies,
     label: 'proxySettings',
     description: 'settingsDescriptionProxies',
@@ -465,7 +430,6 @@ export function getAllSettingKeys(): string[] {
 }
 
 export const GENERAL_ITEM_KEYS = keyMapByLabel(SETTINGS_MENU_KEY.general)
-export const OVERVIEW_ITEM_KEYS = keyMapByLabel(SETTINGS_MENU_KEY.overview)
 export const BACKEND_ITEM_KEYS = keyMapByLabel(SETTINGS_MENU_KEY.backend)
 export const PROXIES_ITEM_KEYS = keyMapByLabel(SETTINGS_MENU_KEY.proxies)
 export const CONNECTIONS_ITEM_KEYS = keyMapByLabel(SETTINGS_MENU_KEY.connections)

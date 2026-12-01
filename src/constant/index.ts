@@ -1,4 +1,5 @@
 import {
+  ArrowRightCircleIcon,
   ArrowsRightLeftIcon,
   Cog6ToothIcon,
   CubeTransparentIcon,
@@ -246,6 +247,7 @@ export enum TUN_STACK {
 export enum ROUTE_NAME {
   overview = 'overview',
   proxies = 'proxies',
+  exits = 'exits',
   connections = 'connections',
   logs = 'logs',
   rules = 'rules',
@@ -257,6 +259,7 @@ export enum ROUTE_NAME {
 export const ROUTE_ICON_MAP = {
   [ROUTE_NAME.overview]: Squares2X2Icon,
   [ROUTE_NAME.proxies]: GlobeAltIcon,
+  [ROUTE_NAME.exits]: ArrowRightCircleIcon,
   [ROUTE_NAME.connections]: ArrowsRightLeftIcon,
   [ROUTE_NAME.rules]: SwatchIcon,
   [ROUTE_NAME.logs]: DocumentTextIcon,
@@ -399,7 +402,6 @@ export enum SETTINGS_MENU_KEY {
   backend = 'backendSettings',
   proxies = 'proxySettings',
   connections = 'connectionSettings',
-  overview = 'overviewSettings',
 }
 
 export enum OVERVIEW_CARD {

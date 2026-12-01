@@ -46,4 +46,7 @@ jobs:
         env:
           VITE_MANAGED_PANEL: '1'
       - name: Test the managed Panel in Chrome
-        run: CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable)" node test/managed-panel.mjs
+        run: |
+          export CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable)"
+          node test/managed-panel.mjs
+          node test/managed-panel-navigation.mjs

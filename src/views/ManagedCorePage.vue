@@ -1,5 +1,5 @@
 <template>
-  <main class="mx-auto w-full max-w-4xl overflow-auto p-5">
+  <main class="mx-auto w-full max-w-4xl min-w-0 p-5 pb-24 md:pb-5">
     <RouterLink
       :to="{ name: activeBackend ? ROUTE_NAME.settings : ROUTE_NAME.setup }"
       class="btn btn-ghost btn-sm mb-3"

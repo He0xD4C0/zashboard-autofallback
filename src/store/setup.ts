@@ -1,4 +1,5 @@
 import { useStorage } from '@/composables/use-storage'
+import { normalizeManagedBackend } from '@/helper/managed-core'
 import type { Backend } from '@/types'
 import { isEqual, omit } from 'lodash'
 import { v4 as uuid } from 'uuid'
@@ -17,8 +18,16 @@ const migrateBackendList = (list: LegacyBackend[]): Backend[] =>
 
 export const backendList = useStorage<Backend[]>('setup/api-list', [])
 
-if ((backendList.value as LegacyBackend[]).some(isLegacyBackend)) {
-  backendList.value = migrateBackendList(backendList.value as LegacyBackend[])
+const savedBackends = backendList.value as LegacyBackend[]
+const readableBackends = savedBackends.some(isLegacyBackend)
+  ? migrateBackendList(savedBackends)
+  : backendList.value
+const normalizedBackends = readableBackends.map(normalizeManagedBackend)
+if (
+  readableBackends !== backendList.value ||
+  normalizedBackends.some((backend, index) => backend !== readableBackends[index])
+) {
+  backendList.value = normalizedBackends
 }
 
 export const activeUuid = useStorage<string>('setup/active-uuid', '')

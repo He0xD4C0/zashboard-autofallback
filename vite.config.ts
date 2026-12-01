@@ -25,6 +25,7 @@ const getGitCommitId = (): string => {
 //   all (default) | cdn | firasans | misans | pingfang | sarasa | none
 // See src/assets/load-fonts.ts for what each value loads.
 const font = process.env.FONT || 'all'
+const managedPanel = process.env.VITE_MANAGED_PANEL === '1'
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -41,6 +42,7 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'favicon-dark.svg'],
       workbox: {
+        ...(managedPanel && { navigateFallbackDenylist: [/^\/diagnostics\/?(?:\?|$)/] }),
         // The globe is lazy-loaded, but its local textures and bundled attribution must
         // remain available after the first PWA install/update for offline cache reuse.
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,webp,jpg,md}'],

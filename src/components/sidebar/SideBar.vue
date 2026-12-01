@@ -9,10 +9,13 @@
       <NavMenu
         ref="navMenuRef"
         class="flex-1"
+        :class="{ '[&_.nav-indicator]:invisible': !activeRouteName }"
         :items="navItems"
         :active-key="activeRouteName"
+        :aria-label="t('shellNavigation')"
         :collapsed="isSidebarCollapsed"
       />
+      <slot name="tools" />
       <template v-if="isSidebarCollapsed">
         <VerticalInfos v-if="showStatisticsWhenSidebarCollapsed">
           <SidebarButtons vertical />
@@ -33,8 +36,7 @@
 <script setup lang="ts">
 import NavMenu, { type NavMenuItem } from '@/components/common/NavMenu.vue'
 import CommonSidebar from '@/components/sidebar/CommonCtrl.vue'
-import { ROUTE_ICON_MAP } from '@/constant'
-import { renderRoutes } from '@/helper'
+import { ROUTE_ICON_MAP, type ROUTE_NAME } from '@/constant'
 import { isSidebarCollapsed, showStatisticsWhenSidebarCollapsed } from '@/store/settings'
 import { twMerge } from 'tailwind-merge'
 import { computed, ref } from 'vue'
@@ -47,15 +49,16 @@ import VerticalInfos from './VerticalInfos.vue'
 const emit = defineEmits<{
   transitionend: []
 }>()
+const props = defineProps<{ routes: ROUTE_NAME[] }>()
 
 const { t } = useI18n()
 const route = useRoute()
 const sidebarRef = ref<HTMLDivElement>()
 const navMenuRef = ref<InstanceType<typeof NavMenu>>()
 
-const activeRouteName = computed(() => (typeof route.name === 'string' ? route.name : undefined))
+const activeRouteName = computed(() => props.routes.find((name) => name === route.name))
 const navItems = computed<NavMenuItem[]>(() =>
-  renderRoutes.value.map((r) => ({
+  props.routes.map((r) => ({
     key: r,
     label: t(r),
     icon: ROUTE_ICON_MAP[r],

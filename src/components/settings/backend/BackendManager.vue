@@ -133,10 +133,12 @@ import ReachabilityIndicator from '@/components/common/ReachabilityIndicator.vue
 import { useBackendListProbe } from '@/composables/use-backend-list-probe'
 import { useBackendReachability } from '@/composables/use-backend-reachability'
 import { ROUTE_NAME } from '@/constant'
+import { setupDestination } from '@/helper/managed-core'
 import { showNotification } from '@/helper/notification'
 import { getHostFromBackend, getLabelFromBackend } from '@/helper/utils'
 import router from '@/router'
 import {
+  activeBackend,
   activeUuid,
   addBackend,
   backendList,
@@ -241,8 +243,9 @@ watch(
 )
 
 const leaveSetupPage = () => {
-  if (router.currentRoute.value.name === ROUTE_NAME.setup) {
-    router.push({ name: ROUTE_NAME.proxies })
+  const route = router.currentRoute.value
+  if (route.name === ROUTE_NAME.setup) {
+    void router.replace(setupDestination(activeBackend.value, route.query))
   }
 }
 
