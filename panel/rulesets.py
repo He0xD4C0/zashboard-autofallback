@@ -18,7 +18,8 @@ from tools import reload, rules
 DIRECTORY = DATA / "rules"
 ACTIVE = DIRECTORY / "active.yaml"
 JOURNAL = DIRECTORY / ".update.json"
-SEED = ROOT / "rules/henrychiao.yaml"
+SEED = ROOT / "rules/metacubex-mainland.yaml"
+LEGACY_SEED = ROOT / "rules/henrychiao.yaml"
 MANIFEST_LIMIT = 512 * 1024
 PROVIDER_LIMIT = 16 * 1024**2
 LOCAL_REQUEST_LIMIT = 16 * 1024
@@ -170,13 +171,15 @@ def validate_local_rules(entries):
 
 def editable_document():
     doc = rules.read_config(ACTIVE)
-    if "local-rules" not in doc and not doc.get("source") and SEED.is_file():
+    if "local-rules" not in doc and not doc.get("source"):
         # Older installations could prepend their own rules to the bundled preset.
-        preset = rules.read_config(SEED).get("rules") or []
         entries = doc.get("rules") or []
-        if preset and len(entries) > len(preset) and entries[-len(preset):] == preset:
-            doc["local-rules"] = validate_local_rules(entries[:-len(preset)])
-            doc["rules"] = preset
+        for source in (SEED, LEGACY_SEED):
+            preset = rules.read_config(source).get("rules") if source.is_file() else None
+            if preset and len(entries) > len(preset) and entries[-len(preset):] == preset:
+                doc["local-rules"] = validate_local_rules(entries[:-len(preset)])
+                doc["rules"] = preset
+                break
     return doc
 
 
@@ -251,12 +254,20 @@ def stage_update(scratch, url):
         if exclusions and spec["behavior"] == "domain" and spec["format"] == "mrs":
             spec["exclude-domain-suffixes"] = exclusions
     doc["local-rules"] = local
+    if installed.get("prepend-project-rules") is False:
+        doc["prepend-project-rules"] = False
     return stage_manifest(scratch, doc, refresh_providers=True)
 
 
 def stage_local_update(scratch, entries):
     doc = editable_document()
     doc["local-rules"] = validate_local_rules(entries)
+    return stage_manifest(scratch, doc)
+
+
+def stage_official_update(scratch):
+    doc = rules.read_config(SEED)
+    doc["local-rules"] = editable_document().get("local-rules") or []
     return stage_manifest(scratch, doc)
 
 

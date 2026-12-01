@@ -172,10 +172,11 @@ class RulesetTests(unittest.TestCase):
         )
 
     def test_ruleset_loads_providers_and_drops_match(self):
-        providers, rules = self.merge._load_ruleset()
+        providers, rules, fixed = self.merge._load_ruleset()
         self.assertEqual(sorted(providers), ["AI", "Ads", "CN"])
         self.assertEqual(len(rules), 5)
         self.assertEqual(len(self.merge._map_rules(rules)), 5)
+        self.assertEqual(fixed, self.merge.PINNED_RULES)
 
     def test_default_game_rules_allow_direct_before_udp_443_reject(self):
         config = {}

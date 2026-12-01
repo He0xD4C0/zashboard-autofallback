@@ -29,7 +29,7 @@ from panel.runtime import (
 from tools.rules import atomic_text, read_config, required_rules
 
 LOG = logging.getLogger("panel")
-RULE_TASKS = {"rules", "local-rules"}
+RULE_TASKS = {"rules", "local-rules", "official-rules"}
 PUBLIC = {"start", "stop", "restart", "upgrade", "rollback"} | RULE_TASKS
 TASKS = {"refresh", "score", "purity", "validate", "watchdog"}
 

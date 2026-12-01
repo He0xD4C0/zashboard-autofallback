@@ -63,7 +63,13 @@ curl --noproxy '' --proxy http://127.0.0.1:17897 -fsS -o /dev/null -w '%{http_co
 
 ## 更新规则集
 
-首次运行会将 [预置规则清单](../rules/SOURCE.md) 写入卷内 `rules/active.yaml`，通过验证的规则文件保存在 `cache/rule-providers/`。距上次成功检查满 24 小时后，下一次订阅刷新会重新下载清单引用的 HTTP 规则文件。新文件通过验证后随配置热重载，失败时继续使用已验证的版本。规则的顺序与直连、代理等目标由当前清单决定。
+首次运行会将 [MetaCubeX 大陆白名单](../rules/metacubex-mainland.yaml) 写入卷内 `rules/active.yaml`。Panel 将本地规则和白名单依次写入主配置。大陆域名和纯大陆 IP 走直连，私网保持直连，其他流量走 `出口`。大陆和海外名单重叠时，海外名单优先。Mihomo 用本地 `geosite.dat` 和 `geoip.metadb` 匹配这份清单。已有部署可以保留本地规则，切换到这份预置。
+
+```bash
+docker compose -f compose.example.yaml exec panel panelctl official-rules
+```
+
+自定义清单引用的 HTTP 规则文件保存在 `cache/rule-providers/`。距上次成功检查满 24 小时后，订阅刷新会重新下载已引用的文件。新文件通过验证后随配置热重载，失败时继续使用已验证的版本。
 
 在「内核管理 → 规则集」输入公开 HTTPS 链接并点击「更新规则」，也可运行下列命令。链接指向包含 `rules` 和可选 `rule-providers` 的 Clash YAML。面板会下载引用的规则文件，校验配置，热重载，并在确认规则可用后保存。更新失败时会保留原规则。要重新拉取同一来源，再提交一次链接即可。
 
@@ -71,7 +77,7 @@ curl --noproxy '' --proxy http://127.0.0.1:17897 -fsS -o /dev/null -w '%{http_co
 docker compose -f compose.example.yaml exec panel panelctl rules 'https://example.com/rules.yaml'
 ```
 
-在同一页的「本地规则」中每行填写一条 Mihomo 规则，例如 `DOMAIN,example.com,DIRECT`。保存后，内核按项目固定规则、本地规则、上游规则的顺序匹配。可用目标为 `DIRECT`、`出口`、`REJECT`、`REJECT-DROP` 和 `PASS`。如果本地规则引用 `RULE-SET`，规则清单需要提供对应定义。
+在同一页的「本地规则」中每行填写一条 Mihomo 规则，例如 `DOMAIN,example.com,DIRECT`。本地规则在当前清单之前匹配。旧预置在两者前面还有项目固定规则。可用目标为 `DIRECT`、`出口`、`REJECT`、`REJECT-DROP` 和 `PASS`。如果本地规则引用 `RULE-SET`，规则清单需要提供对应定义。
 
 本地规则保存在数据卷的 `rules/active.yaml` 中，随订阅刷新、上游清单替换和 Panel 重建保留。保存空内容即可清空本地规则。也可用命令从标准输入保存。
 

@@ -1,6 +1,10 @@
 # 规则层来源与更新
 
-## 来源
+## 默认规则
+
+[大陆白名单](metacubex-mainland.yaml) 使用 MetaCubeX 发布的 `geosite.dat` 和 `geoip.metadb`。`geolocation-!cn` 优先于 `cn`，用来处理国内和海外分类重叠的域名。已识别的域名按域名规则选路，只有未识别域名的流量进入大陆 IP 判断。 [MetaCubeX 数据](https://github.com/MetaCubeX/meta-rules-dat) · [上游构建](https://github.com/MetaCubeX/meta-rules-dat/blob/master/.github/workflows/run.yml)
+
+## 旧预置来源
 
 * 上游仓库：`HenryChiao/MIHOMO_YAMLS`（AGPL-3.0），文件 `THEYAMLS/General_Config/HenryChiao/MihomoProMax.yaml`
 * 本仓库以其中的 `rule-providers` 和 `rules` 为基础。策略组、DNS、端口等运行配置由本项目生成。
@@ -19,7 +23,7 @@
 
 ## 预置与更新
 
-首次启动将清单复制到数据卷。Panel 随订阅刷新定期下载清单引用的 HTTP 规则文件，验证后启用。Games 域名随上游更新，Gaijin 的纯 IP UDP 规则仍由本清单维护。要替换整份清单，可在「内核管理」导入公开 HTTPS 链接。操作步骤见 [更新规则集](../docs/managed-panel.md#更新规则集) 和 [备份与恢复](../docs/managed-panel.md#备份与恢复)。
+首次启动将默认清单复制到数据卷。Panel 随订阅刷新定期下载自定义清单引用的 HTTP 规则文件，验证后启用。旧预置的 Games 域名随上游更新，Gaijin 的纯 IP UDP 规则由旧清单维护。切换默认清单或导入自定义清单的操作见 [更新规则集](../docs/managed-panel.md#更新规则集) 和 [备份与恢复](../docs/managed-panel.md#备份与恢复)。
 
 上游规则目标由 `panel/merge.py` 映射。国内及局域网类使用 `DIRECT`，拦截使用 `REJECT`，其他需要代理的流量统一走 `出口`。
 

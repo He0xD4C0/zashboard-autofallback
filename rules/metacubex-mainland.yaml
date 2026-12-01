@@ -1,0 +1,10 @@
+# Uses the local MetaCubeX GeoData configured by the Panel startup template.
+prepend-project-rules: false
+rules:
+  - GEOSITE,private,DIRECT
+  - GEOIP,private,DIRECT,no-resolve
+  - GEOSITE,geolocation-!cn,出口
+  - GEOSITE,cn,DIRECT
+  - DOMAIN-REGEX,.+,出口
+  - GEOIP,CN,DIRECT,no-resolve
+  - MATCH,出口

@@ -276,6 +276,51 @@ class RuleTransactionTests(unittest.TestCase):
             self.assertEqual(saved["local-rules"], [local])
             self.assertEqual(saved["rules"], [replacement])
 
+    def test_official_rules_replace_legacy_rules_and_survive_restart(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            active = root / "active.yaml"
+            config = root / "config.yaml"
+            scratch = root / "scratch"
+            scratch.mkdir()
+            local = "IP-CIDR,192.0.2.10/32,DIRECT,no-resolve"
+            active.write_text(rulesets.encode({
+                "rules": ["RULE-SET,Ads,REJECT", "MATCH,出口"],
+                "local-rules": [local],
+                "rule-providers": {"Ads": {
+                    "type": "file", "behavior": "domain", "format": "text",
+                    "path": "rule-providers/ads.list",
+                }},
+            }))
+            previous = {"proxies": [{"name": "node"}], "proxy-groups": [merge.exit_group(["node"])]}
+            merge.apply_rules(previous, [], active)
+            config.write_text(rulesets.encode(previous))
+            self.assertEqual(previous["rules"][:len(merge.PINNED_RULES)], merge.PINNED_RULES)
+
+            official = yaml.safe_load(rulesets.SEED.read_text())
+            expected = [local, *official["rules"]]
+            with (
+                patch.multiple(rulesets, ACTIVE=active, CONFIG=config, JOURNAL=root / ".update.json",
+                               RUNTIME=root, CACHE=root),
+                patch.object(rulesets.reload, "reload", return_value=0),
+                patch.object(rulesets.rules, "live", return_value=[]),
+                patch.object(merge, "API_SECRET", "fixture"),
+            ):
+                candidate, manifest = rulesets.stage_official_update(scratch)
+                rulesets.commit(candidate, manifest, "fixture")
+                installed = yaml.safe_load(config.read_text())
+                self.assertEqual(installed["rules"], expected)
+                self.assertNotIn("rule-providers", installed)
+                merge.restore(config, active)
+
+            saved = yaml.safe_load(active.read_text())
+            self.assertEqual(saved["local-rules"], [local])
+            self.assertIs(saved["prepend-project-rules"], False)
+            restored = yaml.safe_load(config.read_text())
+            self.assertEqual(restored["rules"], expected)
+            self.assertNotIn("rule-providers", restored)
+            self.assertEqual(merge.installed_subscription_rules(restored, active), [])
+
     def test_failed_readiness_restores_previous_config_and_source(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

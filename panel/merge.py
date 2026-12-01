@@ -177,7 +177,7 @@ SITE_ENABLED, SITE_HEALTH_URL, SITE_RULES = _site_config()
 # 上游原样，由 TARGET_MAP 落到本项目的组；缺文件时跳过（测试与最小部署也能跑）。
 _HERE = os.path.dirname(os.path.abspath(__file__))
 RULESET = os.environ.get(
-    "MIHOMO_RULESET", os.path.join(_HERE, os.pardir, "rules", "henrychiao.yaml")
+    "MIHOMO_RULESET", os.path.join(_HERE, os.pardir, "rules", "metacubex-mainland.yaml")
 )
 # 是否保留订阅自带的规则。默认丢弃：订阅规则与 curated 规则集常打架，且会引用
 # 订阅自己的组（U3 之后那些组会被隐藏）。
@@ -299,7 +299,7 @@ GEO_UPDATE_HOST = "raw.githubusercontent.com"
 PINNED_RULES = [f"DOMAIN,{GEO_UPDATE_HOST},{EXIT_GROUP}"] + SITE_RULES + AI_RULES + CN_DIRECT_RULES + STEAM_RULES
 
 
-def _assert_policy(cfg: dict, template: dict) -> None:
+def _assert_policy(cfg: dict, template: dict, fixed_rules: list[str]) -> None:
     """Refuse to write a config that lost a pinned policy.
 
     A subscription refresh rebuilds this file from scratch, so a regression in
@@ -319,7 +319,7 @@ def _assert_policy(cfg: dict, template: dict) -> None:
     changed_settings = [key for key, value in template.items() if cfg.get(key) != value]
     if changed_settings:
         lost.append("startup settings: " + ", ".join(changed_settings))
-    if rules[: len(PINNED_RULES)] != PINNED_RULES:
+    if rules[:len(fixed_rules)] != fixed_rules:
         lost.append("AI / CN-direct / Steam rules not first")
     if not rules or rules[-1] != f"MATCH,{EXIT_GROUP}":
         lost.append("final MATCH rule")
@@ -328,13 +328,13 @@ def _assert_policy(cfg: dict, template: dict) -> None:
 
 
 def _load_ruleset(path=None):
-    """(providers, rules) from the curated ruleset; ({}, []) when the file is absent."""
+    """Return providers, ordered rules and the requested project rule prefix."""
     path = RULESET if path is None else path
     if not path or not os.path.exists(path):
         if path and os.environ.get("MIHOMO_RULESET"):
             raise SystemExit(f"rejected: configured ruleset is missing: {path}")
         print(f"note: no ruleset at {path} - subscription rules stay in use", file=sys.stderr)
-        return {}, []
+        return {}, [], PINNED_RULES
     with open(path, encoding="utf-8") as fh:
         doc = yaml.safe_load(fh) or {}
     providers = doc.get("rule-providers") or {}
@@ -342,8 +342,9 @@ def _load_ruleset(path=None):
     if not isinstance(providers, dict) or not isinstance(rules, list) or not rules:
         raise SystemExit(f"rejected: ruleset {path} needs rule-providers and rules")
     pinned = doc.get("pinned-providers") or {}
-    local = [rule for rule in (doc.get("local-rules") or []) if rule not in PINNED_RULES]
-    return {name: pinned.get(name, spec) for name, spec in providers.items()}, [*local, *map(str, rules)]
+    fixed = [] if doc.get("prepend-project-rules") is False else PINNED_RULES
+    local = [rule for rule in (doc.get("local-rules") or []) if rule not in fixed]
+    return {name: pinned.get(name, spec) for name, spec in providers.items()}, [*local, *map(str, rules)], fixed
 
 
 def _map_rule(rule: str) -> str:
@@ -420,33 +421,34 @@ def merge_subscription_providers(config, providers, subscription_rules):
 
 
 def apply_rules(config, subscription_rules, path=None):
-    providers, selected = _load_ruleset(path)
+    providers, selected, fixed = _load_ruleset(path)
     rules = _map_rules(selected)
     for name, spec in providers.items():
         if isinstance(spec, dict) and spec.get("type") == "http":
             spec.setdefault("path", f"./rule-providers/{name}.mrs")
             spec.setdefault("proxy", RULESET_PROXY)
-    if SUB_RULES or not rules:
+    if (SUB_RULES and fixed) or not rules:
         rules.extend(merge_subscription_providers(config, providers, subscription_rules))
     else:
         config.pop("sub-rules", None)
         if subscription_rules:
             print(f"note: dropping {len(subscription_rules)} subscription rule(s)", file=sys.stderr)
-    config["rules"] = [*PINNED_RULES, *rules, f"MATCH,{EXIT_GROUP}"]
+    config["rules"] = [*fixed, *rules, f"MATCH,{EXIT_GROUP}"]
     if providers:
         config["rule-providers"] = providers
     else:
         config.pop("rule-providers", None)
+    return fixed
 
 
 def installed_subscription_rules(config, active):
-    _, selected = _load_ruleset(active)
+    _, selected, fixed = _load_ruleset(active)
     curated = _map_rules(selected)
     rules = config["rules"]
     if rules and rules[-1] == f"MATCH,{EXIT_GROUP}":
         # Startup restore removes repeated copies of the project's fixed rules.
-        for entries in (curated, [rule for rule in curated if rule not in PINNED_RULES]):
-            prefix = [*PINNED_RULES, *entries]
+        for entries in (curated, [rule for rule in curated if rule not in fixed]):
+            prefix = [*fixed, *entries]
             if rules[:len(prefix)] == prefix:
                 return rules[len(prefix):-1]
     raise ValueError("installed rules differ from the active ruleset; refresh configuration first")
@@ -554,7 +556,7 @@ def exit_group(members):
     }
 
 
-def restore(path):
+def restore(path, ruleset_path=None):
     with open(path, encoding="utf-8") as fh:
         previous = yaml.safe_load(fh)
     if not isinstance(previous, dict):
@@ -571,12 +573,16 @@ def restore(path):
     cfg = startup_config(template)
     cfg["proxies"] = proxies
     cfg["proxy-groups"] = [exit_group(members)]
-    for key in ("rule-providers", "sub-rules"):
-        if key in previous:
-            cfg[key] = previous[key]
-    remaining = [rule for rule in _map_rules(previous.get("rules", [])) if rule not in PINNED_RULES]
-    cfg["rules"] = [*PINNED_RULES, *remaining, f"MATCH,{EXIT_GROUP}"]
-    _assert_policy(cfg, template)
+    fixed = _load_ruleset(ruleset_path)[2] if ruleset_path is not None else PINNED_RULES
+    if fixed:
+        for key in ("rule-providers", "sub-rules"):
+            if key in previous:
+                cfg[key] = previous[key]
+        remaining = [rule for rule in _map_rules(previous.get("rules", [])) if rule not in fixed]
+        cfg["rules"] = [*fixed, *remaining, f"MATCH,{EXIT_GROUP}"]
+    else:
+        apply_rules(cfg, [], ruleset_path)
+    _assert_policy(cfg, template, fixed)
     with open(path, "w", encoding="utf-8") as fh:
         yaml.safe_dump(cfg, fh, allow_unicode=True, sort_keys=False)
 
@@ -624,7 +630,7 @@ def main(dst: str, srcs: list) -> None:
     cfg["proxy-groups"] = [exit_group(_rank(nodes, scores) or ["REJECT"])]
 
     subscription_rules = _map_rules(rule for rule in first.get("rules", []) if isinstance(rule, str))
-    apply_rules(cfg, [rule for rule in subscription_rules if rule not in PINNED_RULES])
+    fixed = apply_rules(cfg, [rule for rule in subscription_rules if rule not in PINNED_RULES])
 
     # banned regions and pseudo-nodes never reach the node table at all
     cfg["proxies"] = local + [
@@ -633,7 +639,7 @@ def main(dst: str, srcs: list) -> None:
         if not _blocked(str(p.get("name", ""))) and str(p.get("name", "")) not in local_names
     ]
 
-    _assert_policy(cfg, template)
+    _assert_policy(cfg, template, fixed)
 
     tmp = dst + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:

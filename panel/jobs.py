@@ -97,7 +97,7 @@ def bootstrap(scratch):
     if not pending.exists() and (ARTIFACTS / ".config-installed").is_file() and CONFIG.is_file():
         try:
             atomic_copy(CONFIG, candidate)
-            merge.restore(candidate)
+            merge.restore(candidate, rulesets.ACTIVE)
             prepare_main(candidate)
             build_probe(candidate, probe)
         except (RuntimeError, ValueError, OSError, KeyError, subprocess.SubprocessError, yaml.YAMLError, SystemExit):
@@ -240,11 +240,13 @@ def main():
             elif operation == "watchdog":
                 if script("tools/watchdog.py"):
                     raise RuntimeError("watchdog failed")
-            elif operation in {"rules", "local-rules"}:
+            elif operation in {"rules", "local-rules", "official-rules"}:
                 if operation == "rules":
                     candidate, rule_data = rulesets.stage_update(scratch, os.environ["PANEL_RULESET_SOURCE"])
-                else:
+                elif operation == "local-rules":
                     candidate, rule_data = rulesets.stage_local_update(scratch, json.load(sys.stdin))
+                else:
+                    candidate, rule_data = rulesets.stage_official_update(scratch)
                 check(candidate, CACHE)
                 rulesets.commit(candidate, rule_data, os.environ["MIHOMO_SECRET"])
             elif operation == "preflight":
