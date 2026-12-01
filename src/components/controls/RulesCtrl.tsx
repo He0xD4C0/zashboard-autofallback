@@ -1,7 +1,9 @@
 import { can } from '@/assembly/backend'
+import { panelOwnsRouting } from '@/assembly/managed-policy'
 import { fetchRules, ruleProviderList, rules, updateRuleProvider } from '@/assembly/rules'
 import { useCtrlsBar } from '@/composables/use-ctrls-bar'
 import { LIST_DISPLAY_STYLE, RULE_TAB_TYPE } from '@/constant'
+import { managedRulesRoute } from '@/helper/managed-core'
 import { showNotification } from '@/helper/notification'
 import { rulesFilter, rulesTabShow } from '@/store/rules'
 import {
@@ -13,6 +15,7 @@ import {
 import { ArrowPathIcon, WrenchScrewdriverIcon } from '@heroicons/vue/24/outline'
 import { computed, defineComponent, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { RouterLink } from 'vue-router'
 import CtrlsBar from '../common/CtrlsBar.vue'
 import DialogWrapper from '../common/DialogWrapper.vue'
 import SegmentedControl from '../common/SegmentedControl.vue'
@@ -32,7 +35,7 @@ export default defineComponent({
     const showTabs = computed(() => hasProviders.value || can('routingTrace'))
 
     const handlerClickUpgradeAllProviders = async () => {
-      if (isUpgrading.value) return
+      if (isUpgrading.value || panelOwnsRouting.value) return
       isUpgrading.value = true
       try {
         let updateCount = 0
@@ -87,15 +90,24 @@ export default defineComponent({
           }))}
         />
       )
-      const upgradeAllIcon = rulesTabShow.value === RULE_TAB_TYPE.PROVIDER && (
-        <button
-          class="btn btn-circle btn-sm"
-          onClick={handlerClickUpgradeAllProviders}
-        >
-          <ArrowPathIcon class={['h-4 w-4', isUpgrading.value && 'animate-spin']} />
-        </button>
-      )
+      const upgradeAllIcon = !panelOwnsRouting.value &&
+        rulesTabShow.value === RULE_TAB_TYPE.PROVIDER && (
+          <button
+            class="btn btn-circle btn-sm"
+            onClick={handlerClickUpgradeAllProviders}
+          >
+            <ArrowPathIcon class={['h-4 w-4', isUpgrading.value && 'animate-spin']} />
+          </button>
+        )
 
+      const manageRules = panelOwnsRouting.value && (
+        <RouterLink
+          class="btn min-h-11"
+          to={managedRulesRoute}
+        >
+          {t('managedManageRules')}
+        </RouterLink>
+      )
       const isTrace = rulesTabShow.value === RULE_TAB_TYPE.TRACE
       const searchInput = !isTrace && (
         <TextInput
@@ -166,6 +178,7 @@ export default defineComponent({
 
       const content = !isLargeCtrlsBar.value ? (
         <div class="flex flex-col gap-2 p-2">
+          {manageRules && <div class="flex">{manageRules}</div>}
           {showTabs.value && (
             <div class="flex items-center gap-2">
               {tabs}
@@ -182,6 +195,7 @@ export default defineComponent({
           {showTabs.value && tabs}
           {searchInput}
           <div class="flex-1"></div>
+          {manageRules}
           {upgradeAllIcon}
           {settingsModal}
         </div>

@@ -1,4 +1,5 @@
 import { activeConnections, disconnectById } from '@/assembly/connections'
+import { panelOwnsRouting } from '@/assembly/managed-policy'
 import { fetchRules, ruleProviderList, toggleRuleDisabled } from '@/assembly/rules'
 import { getConnectionRulePayload } from '@/helper'
 import { disconnectOnRuleDisable } from '@/store/settings'
@@ -21,7 +22,7 @@ export const getRuleSize = (rule: Rule) => {
 }
 
 export const isUpdateableRuleSet = (rule: Rule) => {
-  if (rule.type !== 'RuleSet') {
+  if (panelOwnsRouting.value || rule.type !== 'RuleSet') {
     return false
   }
 
@@ -35,6 +36,7 @@ export const isUpdateableRuleSet = (rule: Rule) => {
 }
 
 export const toggleRuleDisabledWithSideEffects = async (rule: Rule) => {
+  if (panelOwnsRouting.value) return
   const willBeDisabled = !isRuleDisabled(rule)
 
   await toggleRuleDisabled(rule, willBeDisabled)

@@ -4,6 +4,7 @@
     key="rule-providers"
     :data="renderRulesProvider"
     :columns="providerColumns"
+    :column-visibility="providerColumnVisibility"
     sorting-key="config/rule-providers-table-sorting"
     :estimate-size="36"
   />
@@ -54,6 +55,7 @@ import HighlightText from '@/components/common/HighlightText.vue'
 import ProxyChainPath from '@/components/common/ProxyChainPath.vue'
 import VirtualTable from '@/components/common/VirtualTable.vue'
 import ProxyGroupPanel from '@/components/proxies/ProxyGroupPanel.vue'
+import { panelOwnsRouting } from '@/assembly/managed-policy'
 import { proxyGroupList } from '@/assembly/proxies'
 import { fetchRules, rules, updateRuleProvider } from '@/assembly/rules'
 import { useRuleHitTooltip } from '@/composables/use-rule-hit-tooltip'
@@ -88,8 +90,11 @@ const ruleIndexMap = computed(() => {
 })
 
 const hasRuleExtra = computed(() => rules.value.some((rule) => rule.extra))
+const providerColumnVisibility = computed(() => ({ actions: !panelOwnsRouting.value }))
 const ruleColumnVisibility = computed(() => ({
   hitMiss: hasRuleExtra.value,
+  status: !panelOwnsRouting.value,
+  actions: !panelOwnsRouting.value,
 }))
 
 const updatingProviders = ref<string[]>([])

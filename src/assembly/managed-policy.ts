@@ -1,10 +1,12 @@
 import { isManagedBackend, managedCoreUrl } from '@/helper/managed-core'
 import { i18n } from '@/i18n'
 import { activeBackend } from '@/store/setup'
+import type { ManagedRevision } from '@/types/managed-panel'
 import { computed, ref, watch } from 'vue'
 
 const policyUrl = new URL('./autofallback/policy', window.location.href)
 const storedAutoFallback = ref<boolean>()
+const panelRouting = ref(false)
 const policySaving = ref(false)
 let policyRevision = 0
 
@@ -12,8 +14,11 @@ export const managedPolicyLoadFailed = ref(false)
 export const managedPolicyAvailable = computed(() => storedAutoFallback.value !== undefined)
 export const managedPolicySaving = computed(() => policySaving.value)
 export const managedAutoFallback = computed(() => storedAutoFallback.value ?? true)
+export const panelOwnsRouting = computed(() => panelRouting.value)
 export const manualProxySelectionLocked = computed(
-  () => isManagedBackend(activeBackend.value) && (managedAutoFallback.value || policySaving.value),
+  () =>
+    isManagedBackend(activeBackend.value) &&
+    (panelOwnsRouting.value || managedAutoFallback.value || policySaving.value),
 )
 
 async function requestPolicy(password: string, enabled?: boolean) {
@@ -36,7 +41,7 @@ async function requestPolicy(password: string, enabled?: boolean) {
   if (!response.ok || typeof data?.autoFallback !== 'boolean') {
     throw new Error(data?.error || i18n.global.t('managedCoreUnavailable'))
   }
-  return data.autoFallback as boolean
+  return data as { autoFallback: boolean } & Partial<ManagedRevision>
 }
 
 async function refreshPolicy() {
@@ -45,9 +50,11 @@ async function refreshPolicy() {
 
   const revision = ++policyRevision
   try {
-    const enabled = await requestPolicy(backend.password)
+    const policy = await requestPolicy(backend.password)
     if (revision !== policyRevision || backend !== activeBackend.value) return
-    storedAutoFallback.value = enabled
+    panelRouting.value =
+      Number.isInteger(policy.revision) && Number.isInteger(policy.activeRevision)
+    storedAutoFallback.value = policy.autoFallback
     managedPolicyLoadFailed.value = false
   } catch {
     if (revision === policyRevision && backend === activeBackend.value) {
@@ -65,7 +72,7 @@ export async function setManagedAutoFallback(enabled: boolean) {
   try {
     const confirmed = await requestPolicy(backend.password, enabled)
     if (revision === policyRevision && backend === activeBackend.value) {
-      storedAutoFallback.value = confirmed
+      storedAutoFallback.value = confirmed.autoFallback
       managedPolicyLoadFailed.value = false
     }
   } catch (error) {
@@ -82,6 +89,7 @@ watch(
   (backend, _, onCleanup) => {
     ++policyRevision
     storedAutoFallback.value = undefined
+    panelRouting.value = false
     managedPolicyLoadFailed.value = false
     if (!isManagedBackend(backend)) return
 

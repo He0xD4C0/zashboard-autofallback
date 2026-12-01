@@ -1,3 +1,4 @@
+import { panelOwnsRouting } from '@/assembly/managed-policy'
 import type { Rule, RuleProvider } from '@/types'
 import { ref } from 'vue'
 import { driver } from './driver'
@@ -15,4 +16,6 @@ export const fetchRules = async () => {
 export const toggleRuleDisabled = (rule: Rule, disabled: boolean) =>
   driver().rules.toggleDisabled(rule, disabled)
 
-export const updateRuleProvider = (name: string) => driver().rules.updateProvider(name)
+export const updateRuleProvider = async (name: string) => {
+  if (!panelOwnsRouting.value) await driver().rules.updateProvider(name)
+}

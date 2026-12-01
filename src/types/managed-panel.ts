@@ -69,7 +69,7 @@ export type ManagedPreview = {
 export type ManagedNode = {
   id: string
   name: string
-  groupId: string
+  groupId: string | null
   sourceId: string
   health: 'unknown' | 'healthy' | 'degraded' | 'unhealthy'
   latencyMs: number | null

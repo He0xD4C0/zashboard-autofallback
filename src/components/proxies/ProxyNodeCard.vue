@@ -2,7 +2,11 @@
   <div
     :class="cardClass"
     :aria-disabled="selectionLocked || undefined"
-    :title="selectionLocked ? t('managedProxySelectionLocked') : undefined"
+    :title="
+      selectionLocked
+        ? t(panelOwnsRouting ? 'managedSelectNodeInPanel' : 'managedProxySelectionLocked')
+        : undefined
+    "
     @contextmenu.stop.prevent="handlerLatencyTest"
   >
     <div
@@ -45,7 +49,7 @@
 </template>
 
 <script setup lang="ts">
-import { manualProxySelectionLocked } from '@/assembly/managed-policy'
+import { manualProxySelectionLocked, panelOwnsRouting } from '@/assembly/managed-policy'
 import { smartWeightsMap } from '@/assembly/proxies'
 import { PROXY_CARD_SIZE, PROXY_SORT_TYPE } from '@/constant'
 import { checkTruncation } from '@/helper/tooltip'

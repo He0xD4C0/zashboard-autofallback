@@ -63,7 +63,7 @@
         </div>
         <div class="flex items-center gap-2">
           <input
-            v-if="rule.uuid || rule.extra"
+            v-if="!panelOwnsRouting && (rule.uuid || rule.extra)"
             type="checkbox"
             class="toggle"
             :checked="!isDisabled"
@@ -102,6 +102,7 @@
 
 <script setup lang="ts">
 import { rulesFilter } from '@/store/rules'
+import { panelOwnsRouting } from '@/assembly/managed-policy'
 import { useBounceOnVisible } from '@/composables/use-bounce-on-visible'
 import { useRuleHitTooltip } from '@/composables/use-rule-hit-tooltip'
 import {

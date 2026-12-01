@@ -32,7 +32,7 @@
         {{ $t('updated') }} {{ fromNow(ruleProvider.updatedAt) }}
       </span>
       <button
-        v-if="ruleProvider.vehicleType !== 'Inline'"
+        v-if="!panelOwnsRouting && ruleProvider.vehicleType !== 'Inline'"
         :class="
           twMerge('btn btn-circle btn-ghost btn-xs sm:ml-1.5', isUpdating ? 'animate-spin' : '')
         "
@@ -46,6 +46,7 @@
 
 <script setup lang="ts">
 import { rulesFilter } from '@/store/rules'
+import { panelOwnsRouting } from '@/assembly/managed-policy'
 import { updateRuleProvider } from '@/assembly/rules'
 import HighlightText from '@/components/common/HighlightText.vue'
 import { useBounceOnVisible } from '@/composables/use-bounce-on-visible'

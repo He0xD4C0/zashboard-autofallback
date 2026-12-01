@@ -65,17 +65,37 @@
         <ManagedSourceGroups v-if="subscriptions" kind="subscriptions" :groups="subscriptions.groups"
           :disabled="busy || !readable.subscriptions" :preview-busy="previewWorking" :mutate="changeSubscriptions"
           @preview="previewSubscription" />
-        <div v-if="rules" class="space-y-3">
+        <div
+          v-if="rules"
+          :id="managedRulesSectionId"
+          class="space-y-6"
+          tabindex="-1"
+        >
           <p v-if="rules.source" class="break-all text-sm">
             {{ t('managedRulesCurrent') }} {{ rules.source }}
             <code v-if="rules.officialRevision" :title="rules.officialRevision">{{ rules.officialRevision.slice(0, 12) }}</code>
           </p>
-          <ManagedSourceGroups kind="rules" :groups="rules.groups" :disabled="busy || !readable.rules" :mutate="changeRules" />
+          <ManagedSourceGroups
+            kind="rules"
+            :groups="rules.groups"
+            :disabled="busy || !readable.rules"
+            :mutate="changeRules"
+          />
+          <ManagedLocalRules
+            :rules="rules.localRules"
+            :unapplied-rules="rules.unappliedLocalRules ?? []"
+            :disabled="busy || !readable.rules"
+            :mutate="saveLocalRules"
+          />
         </div>
-        <ManagedLocalRules v-if="rules" :rules="rules.localRules" :unapplied-rules="rules.unappliedLocalRules ?? []"
-          :disabled="busy || !readable.rules" :mutate="saveLocalRules" />
-        <ManagedNodes v-if="nodes" id="managed-nodes" :state="nodes" :disabled="busy || !readable.nodes || state.status !== 'running'"
-          @change="changeNode" />
+        <ManagedNodes
+          v-if="nodes"
+          :id="managedNodesSectionId"
+          tabindex="-1"
+          :state="nodes"
+          :disabled="busy || !readable.nodes || state.status !== 'running'"
+          @change="changeNode"
+        />
       </div>
 
       <DialogWrapper
@@ -137,7 +157,15 @@ import ManagedLocalRules from '@/components/managed/ManagedLocalRules.vue'
 import ManagedNodes from '@/components/managed/ManagedNodes.vue'
 import ManagedSourceGroups from '@/components/managed/ManagedSourceGroups.vue'
 import { ROUTE_NAME } from '@/constant'
-import { isManagedBackend, managedCoreUrl } from '@/helper/managed-core'
+import {
+  isManagedBackend,
+  managedCoreUrl,
+  managedNodesRoute,
+  managedNodesSectionId,
+  managedNodesUrl,
+  managedRulesRoute,
+  managedRulesSectionId,
+} from '@/helper/managed-core'
 import { activeBackend, backendList } from '@/store/setup'
 import type {
   ManagedNodeChange,
@@ -177,12 +205,25 @@ const subscriptions = ref<ManagedSourceState>()
 const rules = ref<ManagedRulesState>()
 const nodes = ref<ManagedNodesState>()
 const route = useRoute()
-watch([() => route.hash, () => Boolean(nodes.value)], ([hash, loaded]) => {
-  if (hash === '#managed-nodes' && loaded) document.getElementById('managed-nodes')?.scrollIntoView()
-}, { flush: 'post' })
+watch(
+  [() => route.hash, () => Boolean(nodes.value), () => Boolean(rules.value)],
+  ([hash, nodesLoaded, rulesLoaded]) => {
+    const targetId =
+      hash === managedNodesRoute.hash && nodesLoaded
+        ? managedNodesSectionId
+        : hash === managedRulesRoute.hash && rulesLoaded
+          ? managedRulesSectionId
+          : undefined
+    const target = targetId && document.getElementById(targetId)
+    if (target) {
+      target.focus({ preventScroll: true })
+      target.scrollIntoView()
+    }
+  },
+  { flush: 'post' },
+)
 const managedRulesUrl = new URL('./autofallback/rules', window.location.href)
 const subscriptionsUrl = new URL('./autofallback/subscriptions', window.location.href)
-const nodesUrl = new URL('./autofallback/nodes', window.location.href)
 const previewOpen = ref(false)
 const previewWorking = ref(false)
 const previewTarget = ref<ManagedPreview>()
@@ -247,7 +288,7 @@ async function reloadControls() {
   const [nextSubscriptions, nextRules, nextNodes] = await Promise.allSettled([
     request<ManagedSourceState>(subscriptionsUrl),
     request<ManagedRulesState>(managedRulesUrl),
-    request<ManagedNodesState>(nodesUrl),
+    request<ManagedNodesState>(managedNodesUrl),
   ])
   reloadAfter = Date.now() + 8000
   if (!state.value) return
@@ -340,7 +381,7 @@ function saveLocalRules(entries: string[]) {
 
 function changeNode(change: ManagedNodeChange) {
   const revision = readable.value.nodes ? nodes.value?.revision : undefined
-  if (revision !== undefined) void mutate(nodesUrl, { ...change, revision }, 60000)
+  if (revision !== undefined) void mutate(managedNodesUrl, { ...change, revision }, 60000)
 }
 
 async function previewSubscription(body: ManagedPreview) {
