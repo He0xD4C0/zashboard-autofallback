@@ -26,7 +26,7 @@ import {
 } from './helper/auto-import-settings'
 import { backgroundImage } from './helper/indexeddb'
 import { initNotification } from './helper/notification'
-import { emoji, font, theme } from './store/settings'
+import { autoTheme, customThemes, emoji, font, theme } from './store/settings'
 
 const app = ref<HTMLElement>()
 const toast = ref<HTMLElement>()
@@ -61,14 +61,17 @@ const { setThemeColor } = useThemeColor(app)
 useOverscrollLock()
 
 watch(
-  theme,
-  () => {
-    document.documentElement.setAttribute('data-theme', theme.value)
+  [theme, autoTheme, customThemes],
+  ([selectedTheme]) => {
+    const root = document.documentElement
+    root.dataset.theme = selectedTheme
+    const scheme = getComputedStyle(root).colorScheme
+    if (scheme === 'light' || scheme === 'dark') {
+      document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', scheme)
+    }
     setThemeColor()
   },
-  {
-    immediate: true,
-  },
+  { immediate: true, flush: 'post' },
 )
 
 onMounted(async () => {
@@ -94,7 +97,7 @@ useKeyboard()
     ref="app"
     id="app-content"
     :class="[
-      'bg-base-100 flex w-screen overflow-hidden',
+      'flex w-full overflow-hidden bg-(--app-canvas)',
       fontClassName,
       backgroundImage && 'custom-background bg-cover bg-center',
     ]"

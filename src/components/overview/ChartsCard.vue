@@ -1,15 +1,15 @@
 <template>
-  <div class="charts-card base-container w-full p-4">
-    <div class="charts-card-grid grid grid-cols-2 gap-3">
-      <div class="bg-base-200/30 flex flex-col gap-1.5 rounded-xl p-4">
-        <div class="text-base-content/60 text-xs font-semibold tracking-wider uppercase">
+  <div class="charts-card base-container w-full p-(--app-panel-padding)">
+    <div class="charts-card-grid">
+      <article class="traffic-metric">
+        <h2 class="metric-label">
           {{ $t('upload') }}
+        </h2>
+        <div class="flex flex-wrap items-baseline gap-x-1.5">
+          <span class="metric-value">{{ ulSpeedParts.value }}</span>
+          <span class="text-sm text-(--app-text-muted)">{{ ulSpeedParts.unit }}/s</span>
         </div>
-        <div class="flex items-baseline gap-1.5">
-          <span class="text-3xl font-extralight tabular-nums">{{ ulSpeedParts.value }}</span>
-          <span class="text-base-content/60 text-sm">{{ ulSpeedParts.unit }}/s</span>
-        </div>
-        <div class="mt-1 h-14">
+        <div class="metric-chart">
           <SparklineChart
             :data="uploadSpeedHistory"
             :y-axis-floor="60000"
@@ -20,18 +20,18 @@
             :tooltip-formatter="speedTooltipFormatter"
           />
         </div>
-        <div class="text-base-content/50 text-xs">{{ $t('total') }} {{ ulTotalStr }}</div>
-      </div>
+        <div class="text-xs text-(--app-text-muted)">{{ $t('total') }} {{ ulTotalStr }}</div>
+      </article>
 
-      <div class="bg-base-200/30 flex flex-col gap-1.5 rounded-xl p-4">
-        <div class="text-base-content/60 text-xs font-semibold tracking-wider uppercase">
+      <article class="traffic-metric">
+        <h2 class="metric-label">
           {{ $t('download') }}
+        </h2>
+        <div class="flex flex-wrap items-baseline gap-x-1.5">
+          <span class="metric-value">{{ dlSpeedParts.value }}</span>
+          <span class="text-sm text-(--app-text-muted)">{{ dlSpeedParts.unit }}/s</span>
         </div>
-        <div class="flex items-baseline gap-1.5">
-          <span class="text-3xl font-extralight tabular-nums">{{ dlSpeedParts.value }}</span>
-          <span class="text-base-content/60 text-sm">{{ dlSpeedParts.unit }}/s</span>
-        </div>
-        <div class="mt-1 h-14">
+        <div class="metric-chart">
           <SparklineChart
             :data="downloadSpeedHistory"
             :y-axis-floor="60000"
@@ -41,19 +41,17 @@
             :tooltip-formatter="speedTooltipFormatter"
           />
         </div>
-        <div class="text-base-content/50 text-xs">{{ $t('total') }} {{ dlTotalStr }}</div>
-      </div>
+        <div class="text-xs text-(--app-text-muted)">{{ $t('total') }} {{ dlTotalStr }}</div>
+      </article>
 
-      <div
-        class="charts-card-connections bg-base-200/30 col-span-2 flex flex-col gap-1.5 rounded-xl p-4"
-      >
-        <div class="text-base-content/60 text-xs font-semibold tracking-wider uppercase">
+      <article class="traffic-metric charts-card-connections">
+        <h2 class="metric-label">
           {{ $t('connections') }}
-        </div>
-        <div class="text-3xl font-extralight tabular-nums">
+        </h2>
+        <div class="metric-value">
           {{ connectionCount }}
         </div>
-        <div class="mt-1 h-14">
+        <div class="metric-chart">
           <SparklineChart
             :data="connectionsHistory"
             :y-axis-floor="10"
@@ -63,10 +61,8 @@
             :tooltip-formatter="connTooltipFormatter"
           />
         </div>
-        <div class="text-base-content/50 flex items-center justify-between gap-2 text-xs">
-          <span>{{ $t('memoryUsage') }} {{ memoryStr }}</span>
-        </div>
-      </div>
+        <div class="text-xs text-(--app-text-muted)">{{ $t('memoryUsage') }} {{ memoryStr }}</div>
+      </article>
     </div>
   </div>
 </template>
@@ -128,16 +124,62 @@ const connTooltipFormatter = (value: ChartTooltipParam[]) => {
 
 <style scoped>
 .charts-card {
-  container-type: inline-size;
+  container: traffic / inline-size;
 }
 
-@container (min-width: 768px) {
+.charts-card-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--app-page-gap);
+}
+
+.traffic-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-inline-size: 0;
+  padding: var(--app-panel-padding);
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-field);
+  background: var(--app-surface-muted);
+}
+
+.metric-label {
+  color: var(--app-text-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.metric-value {
+  font-size: clamp(1.5rem, 1.125rem + 2cqi, 2.25rem);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.metric-chart {
+  block-size: clamp(3.25rem, 8cqi, 5.25rem);
+  margin-block-start: auto;
+}
+
+@container traffic (inline-size >= 16rem) {
+  .charts-card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .charts-card-connections {
+    grid-column: 1 / -1;
+  }
+}
+
+@container traffic (inline-size >= 38rem) {
   .charts-card-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .charts-card-connections {
-    grid-column: span 1 / span 1;
+    grid-column: auto;
   }
 }
 </style>

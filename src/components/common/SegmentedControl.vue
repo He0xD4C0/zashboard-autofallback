@@ -122,16 +122,17 @@ watch(() => [props.modelValue, props.options, width.value], updateIndicator, {
 
 <style scoped>
 .nav-menu {
-  width: auto;
+  inline-size: fit-content;
   flex-direction: row;
   gap: 2px;
-  border-radius: 0.625rem;
+  border-radius: var(--radius-field);
   padding: 3px;
-  background-color: color-mix(in srgb, var(--color-base-content) 6%, transparent);
+  background-color: var(--app-surface-muted);
+  box-shadow: inset 0 0 0 1px var(--app-border);
 }
 
 .nav-menu-block {
-  width: 100%;
+  inline-size: 100%;
 }
 
 .nav-indicator {
@@ -142,11 +143,12 @@ watch(() => [props.modelValue, props.options, width.value], updateIndicator, {
 }
 
 .nav-item {
-  min-height: 26px;
+  min-block-size: 1.875rem;
   flex-shrink: 1;
   justify-content: center;
   gap: 0.375rem;
-  padding: 3px 0.625rem;
+  padding-block: 0.25rem;
+  padding-inline: clamp(0.375rem, 1.5vw, 0.75rem);
   font-size: 0.875rem;
   line-height: 1.25rem;
 }
@@ -156,11 +158,13 @@ watch(() => [props.modelValue, props.options, width.value], updateIndicator, {
 }
 
 .nav-item-icon {
+  flex-shrink: 0;
   width: 1rem;
   height: 1rem;
 }
 
 .nav-item-suffix-icon {
+  flex-shrink: 0;
   width: 0.75rem;
   height: 0.75rem;
   margin-inline-start: -0.125rem;
@@ -168,7 +172,13 @@ watch(() => [props.modelValue, props.options, width.value], updateIndicator, {
 }
 
 .nav-item:not([aria-selected='true']) {
-  color: color-mix(in srgb, var(--color-base-content) 55%, transparent);
+  color: var(--app-text-muted);
+}
+
+@media (pointer: coarse) {
+  .nav-item {
+    min-block-size: 2.375rem;
+  }
 }
 
 @media (hover: hover) {

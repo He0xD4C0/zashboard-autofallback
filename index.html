@@ -8,6 +8,52 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta
+      name="color-scheme"
+      content="light dark"
+    />
+    <script>
+      {
+        const root = document.documentElement
+        const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+        root.dataset.theme = systemDark ? 'dark' : 'light'
+        try {
+          const useDark = systemDark && localStorage.getItem('config/auto-theme') !== 'false'
+          const saved = localStorage.getItem(useDark ? 'config/dark-theme' : 'config/default-theme')
+          // Use the migrated palette for existing installations before Vue starts.
+          const aliases = {
+            'dark-apple': 'dark',
+            lofi: 'light',
+            wireframe: 'light',
+            black: 'dark-neutral',
+            business: 'dark-neutral',
+          }
+          root.dataset.theme = Object.hasOwn(aliases, saved)
+            ? aliases[saved]
+            : saved || (useDark ? 'dark' : 'light')
+
+          const themes = JSON.parse(localStorage.getItem('config/custom-themes') || '[]')
+          const custom =
+            Array.isArray(themes) && themes.find((item) => item?.name === root.dataset.theme)
+          if (custom) {
+            // applyCustomThemes() replaces this first-paint style with the full saved palette.
+            const style = document.createElement('style')
+            style.className = 'custom-theme'
+            document.head.appendChild(style)
+            const index = style.sheet.insertRule(':root[data-theme] {}')
+            const rule = style.sheet.cssRules[index].style
+            if (CSS.supports('color', custom['--color-base-200'])) {
+              rule.setProperty('--color-base-200', custom['--color-base-200'])
+            }
+            if (custom['color-scheme'] === 'dark' || custom['color-scheme'] === 'light') {
+              rule.colorScheme = custom['color-scheme']
+            }
+          }
+        } catch {
+          // Storage may be unavailable or contain a malformed saved palette.
+        }
+      }
+    </script>
+    <meta
       name="description"
       content="A dashboard using clash API"
     />
@@ -29,13 +75,21 @@
     />
     <meta
       name="theme-color"
-      content="#FFFFFF"
+      content="#eff4f7"
     />
   </head>
-  <body class="h-dvh w-screen">
+  <body class="h-dvh w-full">
     <div id="app"></div>
     <script>
       ;(function () {
+        const root = getComputedStyle(document.documentElement)
+        if (root.getPropertyValue('--app-canvas').trim()) {
+          document.querySelector('meta[name="theme-color"]').content = root.backgroundColor
+          if (root.colorScheme === 'light' || root.colorScheme === 'dark') {
+            document.querySelector('meta[name="color-scheme"]').content = root.colorScheme
+          }
+        }
+
         const media = window.matchMedia('(prefers-color-scheme: dark)')
         const favicon = document.getElementById('favicon')
         const setFavicon = (isDark) => {

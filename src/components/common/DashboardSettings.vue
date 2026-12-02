@@ -1,6 +1,8 @@
 <template>
   <button
+    type="button"
     class="btn btn-sm"
+    :aria-label="iconOnly ? $t('dashboardSettings') : undefined"
     @click="dashboardSettingsDialogShow = true"
   >
     <Cog6ToothIcon
@@ -15,7 +17,8 @@
   >
     <template #title-right>
       <button
-        class="btn btn-xs absolute top-2 right-10"
+        class="btn btn-sm"
+        type="button"
         @click="handlerClickResetSettings"
       >
         {{ $t('resetSettings') }}

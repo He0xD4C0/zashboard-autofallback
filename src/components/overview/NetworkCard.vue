@@ -1,6 +1,6 @@
 <template>
-  <div class="network-card base-container w-full p-4">
-    <div class="network-card-grid grid grid-cols-1 gap-3">
+  <div class="network-card base-container w-full p-(--app-panel-padding)">
+    <div class="network-card-grid grid grid-cols-1 gap-(--app-page-gap)">
       <ConnectionStatus />
       <IPCheck />
     </div>
@@ -14,10 +14,10 @@ import IPCheck from '@/components/overview/IPCheck.vue'
 
 <style scoped>
 .network-card {
-  container-type: inline-size;
+  container: network / inline-size;
 }
 
-@container (min-width: 768px) {
+@container network (inline-size >= 44rem) {
   .network-card-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

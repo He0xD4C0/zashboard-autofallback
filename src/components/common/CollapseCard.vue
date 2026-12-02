@@ -10,7 +10,7 @@
     >
       <div
         ref="headerRef"
-        class="collapse-motion-header relative cursor-pointer px-4 pt-4"
+        class="collapse-motion-header relative cursor-pointer"
         @click="showCollapse = !showCollapse"
       >
         <slot name="title" />
@@ -23,14 +23,14 @@
         <div
           v-if="showPreview"
           ref="previewRef"
-          class="collapse-motion-preview px-4 pb-4"
+          class="collapse-motion-preview"
         >
           <slot name="preview" />
         </div>
         <div
           v-if="showContent"
           ref="contentRef"
-          class="collapse-motion-content mt-2 max-h-108 overflow-y-auto p-4 pt-0"
+          class="collapse-motion-content mt-2 overflow-y-auto"
           :class="PROXIES_PARENT_CLASS"
         >
           <slot name="content" />
@@ -83,6 +83,9 @@ const {
 
 .collapse-motion > .collapse-motion-header {
   grid-area: 1 / 1;
+  /* Keep vertical padding consistent with the virtual proxy list's row estimates. */
+  padding-block-start: 1rem;
+  padding-inline: var(--app-panel-padding);
 }
 
 .collapse-motion > .collapse-motion-body {
@@ -98,6 +101,13 @@ const {
   grid-area: 1 / 1;
   align-self: start;
   opacity: 1;
+  padding-block-end: 1rem;
+  padding-inline: var(--app-panel-padding);
+}
+
+.collapse-motion-content {
+  max-block-size: min(27rem, 65dvh);
+  overscroll-behavior: contain;
 }
 
 .collapse-motion-body-transitioning > :is(.collapse-motion-preview, .collapse-motion-content) {

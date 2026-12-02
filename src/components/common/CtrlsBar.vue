@@ -1,7 +1,7 @@
 <template>
   <div
-    class="bg-base-100 overlay-glass fixed top-0 right-0 left-0 z-30 pt-[env(safe-area-inset-top,0px)] shadow-xs backdrop-blur-xl"
-    :class="[isMiddleScreen ? 'fixed' : 'sticky', { 'md:bg-base-100/50': !solid }]"
+    class="bg-base-100 overlay-glass inset-x-0 top-0 z-30 border-b border-(--app-border) pt-[env(safe-area-inset-top,0px)] backdrop-blur-xl"
+    :class="[isMiddleScreen ? 'fixed' : 'sticky', { 'md:bg-base-100/90': !solid }]"
     ref="ctrlsBarRef"
   >
     <slot></slot>
