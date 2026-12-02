@@ -187,6 +187,17 @@ def preview_nodes(entry, cached_source, binary, cache_base):
                 **({"warning": warning} if warning else {})}
 
 
+def providers_initialized(snapshot, names):
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("providers"), dict):
+        return False
+    for name in names:
+        provider = snapshot["providers"].get(name)
+        updated = provider.get("updatedAt") if isinstance(provider, dict) else None
+        if not isinstance(updated, str) or not updated or updated.startswith("0001-"):
+            return False
+    return True
+
+
 def test_nodes(home, binary, proxies):
     secret = secrets.token_hex(32)
     providers = {}
@@ -219,12 +230,16 @@ def test_nodes(home, binary, proxies):
         process = subprocess.Popen(runtime.kernel(binary, home, path), env=env, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL)
         runtime.wait_ready(process, api, timeout=8, secret=secret)
-        # The controller may answer while Mihomo is still reading the individual provider files.
+        # The version endpoint can answer before the provider catalog is registered.
+        # Invalid files still receive an updatedAt after Mihomo attempts to read them.
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and process.poll() is None:
-            current = runtime.controller("/providers/proxies", api, secret=secret)["providers"]
-            if all(not current.get(name, {}).get("updatedAt", "0001-").startswith("0001-") for name in providers):
-                break
+            try:
+                snapshot = runtime.controller("/providers/proxies", api, timeout=1, secret=secret)
+                if providers_initialized(snapshot, providers):
+                    break
+            except (OSError, ValueError):
+                pass
             time.sleep(0.1)
         else:
             raise PreviewError("startup", "core_unavailable")

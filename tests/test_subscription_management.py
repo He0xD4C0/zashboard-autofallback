@@ -7,6 +7,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -17,10 +18,69 @@ from unittest.mock import patch
 
 import yaml
 
-from panel import control_plane, jobs, managed_store, manager, merge, subscription_preview, subscriptions
+from panel import control_plane, jobs, managed_store, manager, merge, runtime, subscription_preview, subscriptions
+
+
+MIHOMO_TEST_BIN = os.environ.get("MIHOMO_TEST_BIN")
 
 
 class SubscriptionVolumeTests(unittest.TestCase):
+    @unittest.skipUnless(MIHOMO_TEST_BIN, "set MIHOMO_TEST_BIN to run against real Mihomo")
+    def test_preview_waits_for_provider_catalog_and_tests_valid_files(self):
+        class Probe(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_):
+                pass
+
+            def do_HEAD(self):
+                time.sleep(0.005)
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        transient = [
+            {"providers": None},
+            {"providers": {}},
+            OSError("controller not ready"),
+            {"providers": {"preview-source-0": {"updatedAt": "0001-01-01T00:00:00Z"},
+                           "preview-source-1": None}},
+            {"providers": {"preview-source-0": {"updatedAt": "2026-01-01T00:00:00Z"},
+                           "preview-source-1": {"updatedAt": None}}},
+        ]
+        controller = runtime.controller
+
+        def read_before_ready(path, *args, **kwargs):
+            if path == "/providers/proxies" and transient:
+                value = transient.pop(0)
+                if isinstance(value, OSError):
+                    raise value
+                return value
+            return controller(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Probe) as server:
+            worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+            worker.start()
+            try:
+                url = f"http://127.0.0.1:{server.server_port}/generate_204"
+                source = Path(tmp) / "source.yaml"
+                source.write_text(yaml.safe_dump({"proxies": [
+                    {"name": "Working", "type": "direct"},
+                    {"name": "Invalid", "type": "unsupported-fixture"},
+                ]}))
+                with (
+                    patch.object(runtime, "controller", side_effect=read_before_ready),
+                    patch.object(merge, "HEALTH_URL", url),
+                ):
+                    result = subscription_preview.preview({"name": "fixture", "url": source.as_uri()}, None, MIHOMO_TEST_BIN)
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertEqual(transient, [])
+        self.assertEqual([node["name"] for node in result["nodes"]], ["Working", "Invalid"])
+        self.assertGreater(result["nodes"][0]["delayMs"], 0)
+        self.assertIsNone(result["nodes"][1]["delayMs"])
+
     def test_preview_timeout_is_not_reported_as_unreachable_nodes(self):
         entry = {"name": "example", "url": "https://example.test/sub?token=private"}
         with patch.object(subscriptions.subprocess, "run",
