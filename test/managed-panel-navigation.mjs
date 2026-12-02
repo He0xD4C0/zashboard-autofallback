@@ -109,6 +109,12 @@ async function handle(request, response) {
   }
   if (url.pathname.startsWith('/mihomo-api/')) {
     if (coreStatus === 'stopped') return json(response, { error: 'Mihomo is stopped' }, 502)
+    if (url.pathname === '/mihomo-api/rules' && request.method === 'GET') {
+      return json(response, { rules: [
+        { type: 'DomainSuffix', payload: 'first-very-long-rule-to-exercise-horizontal-scrolling.example', proxy: 'DIRECT' },
+        { type: 'DomainSuffix', payload: 'second-fixture.example', proxy: 'DIRECT' },
+      ] })
+    }
     if (url.pathname === '/mihomo-api/configs' && request.method === 'GET') {
       const configs = await fetch(mihomo.url + '/configs').then((upstream) => upstream.json())
       return json(response, { ...configs, 'mixed-port': 7897, 'allow-lan': true })
@@ -282,6 +288,13 @@ try {
       message,
     )
     await page.click(...point)
+  }
+
+  async function pressKey(key, windowsVirtualKeyCode) {
+    const event = { key, code: key, windowsVirtualKeyCode }
+    const text = key === 'Enter' ? '\r' : ''
+    await page.call('Input.dispatchKeyEvent', { ...event, type: text ? 'keyDown' : 'rawKeyDown', text })
+    await page.call('Input.dispatchKeyEvent', { ...event, type: 'keyUp' })
   }
 
   async function replaceInput(expression, value, message) {
@@ -966,6 +979,46 @@ try {
       `Legacy ${legacyOverview} did not open Overview inside Diagnostics`,
     )
   }
+  // A fresh document starts keyboard navigation before the sidebar.
+  await page.call('Page.addScriptToEvaluateOnNewDocument', {
+    source: "localStorage.setItem('config/rule-display-style', 'table')",
+  })
+  await page.goto(`${origin}/?accessibility=1#/traffic/rules`)
+  const ruleTableRegion = query('[role="region"][aria-label="Rules"][tabindex="0"]')
+  const sortButton = within(ruleTableRegion, 'th[scope="col"] button')
+  await expect(visible(sortButton), 'The rule table did not expose sortable column buttons')
+  await pressKey('Tab', 9)
+  await expect(
+    `document.activeElement?.textContent.trim() === 'Skip to content' && document.activeElement.getBoundingClientRect().width > 24`,
+    'The first Tab did not reveal the skip link',
+  )
+  await pressKey('Enter', 13)
+  await expect(
+    `document.activeElement?.id === 'workspace-content' && location.hash === '#/traffic/rules'`,
+    'The skip link did not focus the current page without changing routes',
+  )
+  await click(sortButton, 'Could not activate the first sortable rule column')
+  const currentSort = await page.evaluate(`(${sortButton}).closest('th').getAttribute('aria-sort')`)
+  assert.ok(['ascending', 'descending'].includes(currentSort))
+  await pressKey('Enter', 13)
+  await expect(
+    `(${sortButton}).closest('th').getAttribute('aria-sort') !== ${JSON.stringify(currentSort)}`,
+    'Keyboard activation did not change the rule table sort direction',
+  )
+  await page.goto(`${origin}/#/system/settings`)
+  const customizeSettings = byText('button', 'Customize settings')
+  await click(customizeSettings, 'Could not open the settings customization dialog')
+  const dialogTitle = byText('h2', 'Customize settings')
+  await expect(
+    `Boolean((${dialogTitle})?.closest('[aria-modal="true"], dialog')?.contains(document.activeElement))`,
+    'The customization dialog did not receive keyboard focus',
+  )
+  await pressKey('Escape', 27)
+  await expect(
+    `document.activeElement === (${customizeSettings}) && !(${dialogTitle})`,
+    'Escape did not return focus to the settings customization launcher',
+  )
+
   await page.close()
 
   page = await browser.newPage({ width: 390, height: 844, mobile: true })
@@ -1084,6 +1137,21 @@ try {
       fitsViewport: true,
     },
     'The 320px viewport overflowed or changed the card size',
+  )
+  await page.goto(`${origin}/?narrow-table=1#/traffic/rules`)
+  await expect(
+    `(${ruleTableRegion})?.scrollWidth > (${ruleTableRegion})?.clientWidth`,
+    'The narrow rule table did not keep wide rows within its scroll region',
+  )
+  for (let step = 0; step < 30; step++) {
+    await pressKey('Tab', 9)
+    if (await page.evaluate(`document.activeElement === (${ruleTableRegion})`)) break
+  }
+  await expect(`document.activeElement === (${ruleTableRegion})`, 'The rule table was outside the Tab order')
+  await pressKey('ArrowRight', 39)
+  await expect(
+    `(${ruleTableRegion}).scrollLeft > 0 && document.documentElement.scrollWidth <= innerWidth`,
+    'Keyboard scrolling did not move the rule table independently of the narrow page',
   )
   await page.close()
   nodeCandidates = candidates

@@ -1,12 +1,15 @@
 <template>
-  <div class="bg-base-200/30 flex flex-col rounded-xl p-4">
+  <article class="flex min-w-0 flex-col rounded-field border border-(--app-border) bg-(--app-surface-muted) p-(--app-panel-padding)">
     <div class="flex items-center justify-between">
-      <div class="text-base-content/60 text-xs font-semibold tracking-wider uppercase">
+      <h2 class="text-xs font-semibold tracking-wide text-(--app-text-muted)">
         {{ $t('networkInfo') }}
-      </div>
+      </h2>
       <div class="flex gap-1">
         <button
-          class="btn btn-ghost btn-xs btn-circle"
+          class="btn btn-ghost btn-sm btn-circle"
+          type="button"
+          :aria-label="$t('maskIpAddresses')"
+          :aria-pressed="showPrivacy"
           @click="showPrivacy = !showPrivacy"
           @mouseenter="handlerShowPrivacyTip"
         >
@@ -20,7 +23,9 @@
           />
         </button>
         <button
-          class="btn btn-ghost btn-xs btn-circle"
+          class="btn btn-ghost btn-sm btn-circle"
+          type="button"
+          :aria-label="$t('refresh')"
           @click="getIPs"
         >
           <BoltIcon class="h-3.5 w-3.5" />
@@ -36,7 +41,7 @@
           :aria-label="`${t('IPInfoAPI')} 1`"
           :options="apiOptions"
         />
-        <div class="mt-1 text-sm">
+        <div class="mt-1 text-sm wrap-anywhere">
           {{ showPrivacy ? ipCheckPrimaryResult.ipWithPrivacy[0] : ipCheckPrimaryResult.ip[0] }}
           <span
             v-if="ipCheckPrimaryResult.ip[1]"
@@ -56,7 +61,7 @@
           :aria-label="`${t('IPInfoAPI')} 2`"
           :options="apiOptions"
         />
-        <div class="mt-1 text-sm">
+        <div class="mt-1 text-sm wrap-anywhere">
           {{ showPrivacy ? ipCheckSecondaryResult.ipWithPrivacy[0] : ipCheckSecondaryResult.ip[0] }}
           <span
             v-if="ipCheckSecondaryResult.ip[1]"
@@ -69,7 +74,7 @@
         </div>
       </div>
     </div>
-  </div>
+  </article>
 </template>
 
 <script setup lang="ts">

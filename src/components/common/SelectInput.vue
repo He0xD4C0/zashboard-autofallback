@@ -29,7 +29,7 @@
 
   <Teleport
     v-if="isMounted"
-    to="#app-content"
+    :to="triggerRef?.closest('dialog') || '#app-content'"
   >
     <Transition name="floating-menu">
       <div

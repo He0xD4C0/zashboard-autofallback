@@ -1,13 +1,15 @@
 <template>
   <div
     ref="parentRef"
-    class="base-container m-3 h-full overflow-auto backdrop-blur-none!"
+    class="base-container dashboard-table-frame"
+    tabindex="0"
+    role="region"
+    :aria-label="label"
   >
     <div class="table-glass min-w-min">
       <table :class="['table', sizeOfTable, tableClass]">
-        <thead
-          class="bg-base-100 border-base-300/60 sticky top-0 z-10 border-b backdrop-blur-none!"
-        >
+        <caption class="sr-only">{{ label }}</caption>
+        <thead class="dashboard-table-head z-10">
           <tr
             v-for="headerGroup in tanstackTable.getHeaderGroups()"
             :key="headerGroup.id"
@@ -16,14 +18,26 @@
               v-for="header in headerGroup.headers"
               :key="header.id"
               :colSpan="header.colSpan"
+              scope="col"
+              class="relative"
+              :aria-sort="
+                sorting[0]?.id === header.column.id
+                  ? (sorting[0].desc ? 'descending' : 'ascending')
+                  : undefined
+              "
               :class="[
                 inheritedStyle,
                 header.column.columnDef.meta?.headerClass,
                 header.column.getCanSort() && 'cursor-pointer select-none',
               ]"
-              @click="header.column.getToggleSortingHandler()?.($event)"
             >
-              <div class="inline-flex items-center gap-1 whitespace-nowrap">
+              <component
+                :is="header.column.getCanSort() ? 'button' : 'span'"
+                :type="header.column.getCanSort() ? 'button' : undefined"
+                class="inline-flex w-full items-center gap-1 rounded-sm text-start whitespace-nowrap"
+                :class="header.column.getCanSort() && 'after:absolute after:inset-0'"
+                :onClick="header.column.getCanSort() ? header.column.getToggleSortingHandler() : undefined"
+              >
                 <FlexRender
                   v-if="!header.isPlaceholder"
                   :render="header.column.columnDef.header"
@@ -31,13 +45,15 @@
                 />
                 <ArrowUpCircleIcon
                   v-if="header.column.getIsSorted() === 'asc'"
-                  class="h-4 w-4"
+                  class="size-4"
+                  aria-hidden="true"
                 />
                 <ArrowDownCircleIcon
                   v-if="header.column.getIsSorted() === 'desc'"
-                  class="h-4 w-4"
+                  class="size-4"
+                  aria-hidden="true"
                 />
-              </div>
+              </component>
             </th>
           </tr>
         </thead>
@@ -45,7 +61,7 @@
           <tr v-if="rows.length === 0">
             <td
               :colspan="tanstackTable.getVisibleLeafColumns().length"
-              class="text-base-content/50 h-90"
+              class="h-[clamp(8rem,40dvh,18rem)] text-(--app-text-muted)"
             >
               <div class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
                 <CircleStackIcon class="h-10 w-10 opacity-60" />
@@ -56,6 +72,7 @@
           <template v-else>
             <tr
               v-if="paddingTop > 0"
+              aria-hidden="true"
               :style="{ height: `${paddingTop}px` }"
             ></tr>
             <tr
@@ -86,6 +103,7 @@
             </tr>
             <tr
               v-if="paddingBottom > 0"
+              aria-hidden="true"
               :style="{ height: `${paddingBottom}px` }"
             ></tr>
           </template>
@@ -119,6 +137,7 @@ import { useI18n } from 'vue-i18n'
 
 const props = withDefaults(
   defineProps<{
+    label: string
     data: T[]
     columns: ColumnDef<T>[]
     sortingKey: string

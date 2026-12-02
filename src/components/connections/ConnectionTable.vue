@@ -1,7 +1,10 @@
 <template>
   <div
     ref="parentRef"
-    class="base-container isolate m-3 h-full overflow-auto backdrop-blur-none!"
+    class="base-container dashboard-table-frame"
+    tabindex="0"
+    role="region"
+    :aria-label="t('connections')"
     :class="{
       'select-none': isDragging,
     }"
@@ -22,9 +25,8 @@
           }
         "
       >
-        <thead
-          class="bg-base-100 border-base-300/60 sticky top-0 z-30 border-b backdrop-blur-none!"
-        >
+        <caption class="sr-only">{{ t('connections') }}</caption>
+        <thead class="dashboard-table-head z-30">
           <tr
             v-for="headerGroup in tanstackTable.getHeaderGroups()"
             :key="headerGroup.id"
@@ -33,6 +35,12 @@
               v-for="header in headerGroup.headers"
               :key="header.id"
               :colSpan="header.colSpan"
+              scope="col"
+              :aria-sort="
+                sorting[0]?.id === header.column.id
+                  ? (sorting[0].desc ? 'descending' : 'ascending')
+                  : undefined
+              "
               class="relative"
               :class="[
                 inheritedStyle,
@@ -46,28 +54,39 @@
                   width: `${header.getSize()}px`,
                 },
               ]"
-              @click="header.column.getToggleSortingHandler()?.($event)"
             >
               <div class="flex items-center gap-1">
-                <FlexRender
-                  v-if="!header.isPlaceholder"
-                  :render="header.column.columnDef.header"
-                  :props="header.getContext()"
+                <component
+                  :is="header.column.getCanSort() ? 'button' : 'span'"
+                  :type="header.column.getCanSort() ? 'button' : undefined"
+                  class="inline-flex min-w-0 grow items-center gap-1 rounded-sm text-start"
+                  :class="header.column.getCanSort() && 'after:absolute after:inset-0'"
+                  :onClick="header.column.getCanSort() ? header.column.getToggleSortingHandler() : undefined"
                 >
-                </FlexRender>
-                <ArrowUpCircleIcon
-                  class="h-4 w-4"
-                  v-if="header.column.getIsSorted() === 'asc'"
-                />
-                <ArrowDownCircleIcon
-                  class="h-4 w-4"
-                  v-if="header.column.getIsSorted() === 'desc'"
-                />
-                <div>
+                  <FlexRender
+                    v-if="!header.isPlaceholder"
+                    :render="header.column.columnDef.header"
+                    :props="header.getContext()"
+                  />
+                  <ArrowUpCircleIcon
+                    v-if="header.column.getIsSorted() === 'asc'"
+                    class="size-4 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <ArrowDownCircleIcon
+                    v-if="header.column.getIsSorted() === 'desc'"
+                    class="size-4 shrink-0"
+                    aria-hidden="true"
+                  />
+                </component>
+                <div class="relative z-1 flex shrink-0">
                   <button
                     v-if="header.column.getCanGroup()"
                     class="btn btn-xs btn-circle btn-ghost"
-                    @click.stop="() => header.column.getToggleGroupingHandler()()"
+                    type="button"
+                    :aria-label="t('groupBy') + ' ' + t(header.column.id)"
+                    :aria-pressed="header.column.getIsGrouped()"
+                    @click.stop="header.column.getToggleGroupingHandler()()"
                   >
                     <MagnifyingGlassMinusIcon
                       v-if="header.column.getIsGrouped()"
@@ -84,7 +103,10 @@
                       header.column.id === CONNECTIONS_TABLE_ACCESSOR_KEY.SniffHost
                     "
                     class="btn btn-xs btn-circle btn-ghost"
-                    @click.stop="() => handlePinColumn(header.column)"
+                    type="button"
+                    :aria-label="t('pinColumn') + ' ' + t(header.column.id)"
+                    :aria-pressed="header.column.getIsPinned() === 'left'"
+                    @click.stop="handlePinColumn(header.column)"
                   >
                     <MapPinIcon
                       v-if="header.column.getIsPinned() !== 'left'"
@@ -103,7 +125,7 @@
                 @click.stop
                 @mousedown.stop="(e) => header.getResizeHandler()(e)"
                 @touchstart.stop="(e) => header.getResizeHandler()(e)"
-                class="resizer bg-neutral absolute top-0 right-0 h-full w-1 cursor-ew-resize"
+                class="resizer bg-neutral absolute top-0 right-0 z-2 h-full w-1 cursor-ew-resize"
               />
             </th>
           </tr>
@@ -112,7 +134,7 @@
           <tr v-if="rows.length === 0">
             <td
               :colspan="tanstackTable.getVisibleLeafColumns().length"
-              class="text-base-content/50 h-90"
+              class="h-[clamp(8rem,40dvh,18rem)] text-(--app-text-muted)"
             >
               <div class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
                 <CircleStackIcon class="h-10 w-10 opacity-60" />
@@ -124,6 +146,7 @@
           </tr>
           <tr
             v-if="paddingTop > 0"
+            aria-hidden="true"
             :style="{ height: `${paddingTop}px` }"
           ></tr>
           <tr
@@ -207,6 +230,7 @@
           </tr>
           <tr
             v-if="paddingBottom > 0"
+            aria-hidden="true"
             :style="{ height: `${paddingBottom}px` }"
           ></tr>
         </tbody>
@@ -743,7 +767,7 @@ const isMouseDown = ref(false)
 const DRAG_THRESHOLD = Math.pow(3, 2)
 
 const handleMouseDown = (e: MouseEvent) => {
-  if (e.button !== 0) return
+  if (e.button !== 0 || (e.target instanceof Element && e.target.closest('button, a, input'))) return
   isMouseDown.value = true
   e.preventDefault()
 }

@@ -94,9 +94,10 @@
         </div>
       </div>
     </div>
-    <div class="h-96">
+    <div class="flex h-[clamp(14rem,45dvh,24rem)] flex-col">
       <VirtualTable
         class="m-0! rounded-t-none!"
+        :label="t('connectionHistory')"
         :data="aggregatedData"
         :columns="columns"
         sorting-key="cache/connection-history-sorting"

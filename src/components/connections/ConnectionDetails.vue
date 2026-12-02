@@ -9,12 +9,12 @@
       <button
         v-if="sourceIP"
         type="button"
-        class="btn btn-ghost btn-xs absolute top-2 right-10"
+        class="btn btn-ghost btn-sm"
         :title="$t('sourceIPLabels')"
         @click="sourceIPDialogVisible = true"
       >
-        <PencilSquareIcon class="h-4 w-4" />
-        <span>{{ $t('sourceIPLabels') }}</span>
+        <PencilSquareIcon class="size-4" />
+        <span class="sr-only sm:not-sr-only">{{ $t('sourceIPLabels') }}</span>
       </button>
     </template>
 

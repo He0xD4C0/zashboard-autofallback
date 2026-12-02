@@ -2,6 +2,7 @@
   <VirtualTable
     v-if="rulesTabShow === RULE_TAB_TYPE.PROVIDER"
     key="rule-providers"
+    :label="t('ruleProvider')"
     :data="renderRulesProvider"
     :columns="providerColumns"
     :column-visibility="providerColumnVisibility"
@@ -11,6 +12,7 @@
   <VirtualTable
     v-else
     key="rules"
+    :label="t('rules')"
     :data="renderRules"
     :columns="ruleColumns"
     :column-visibility="ruleColumnVisibility"

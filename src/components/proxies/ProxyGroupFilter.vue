@@ -2,17 +2,22 @@
   <div
     class="relative flex items-center"
     @click.stop
+    @focusout="handleFocusOut"
   >
     <button
       v-if="!showInput"
-      class="btn btn-circle btn-ghost btn-xs text-base-content/70 hover:text-base-content opacity-0 transition-all duration-200 group-hover:opacity-100 [@media(any-pointer:coarse)]:opacity-100"
+      ref="trigger"
+      type="button"
+      class="btn btn-circle btn-ghost btn-xs text-base-content/70 hover:text-base-content opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-visible:opacity-100 motion-reduce:transition-none [@media(any-pointer:coarse)]:opacity-100"
+      :aria-label="t('search')"
       @click.stop="handlerShowInput"
     >
       <MagnifyingGlassIcon class="h-3.5 w-3.5" />
     </button>
     <div
-      class="relative min-w-0 flex-1 overflow-hidden transition-all duration-200 ease-out"
+      class="relative min-w-0 flex-1 overflow-hidden transition-[max-width,opacity] duration-200 ease-out motion-reduce:transition-none"
       :class="showInput ? 'max-w-32 opacity-100' : 'max-w-0 opacity-0'"
+      :inert="!showInput"
     >
       <input
         ref="inputRef"
@@ -20,10 +25,12 @@
         type="text"
         class="border-base-300 h-7 w-full min-w-0 border-b text-xs outline-none"
         :placeholder="placeholder || `${t('search')} | Regex`"
-        @blur="handlerBlur"
-        @keydown.escape="handlerReset"
+        :aria-label="placeholder || t('search')"
+        @keydown.escape.stop.prevent="handlerReset"
       />
       <button
+        type="button"
+        :aria-label="t('clear')"
         class="btn btn-ghost btn-circle btn-xs absolute top-1/2 right-0 h-5 min-h-5 w-5 -translate-y-1/2 p-0"
         @click.stop="handlerReset"
       >
@@ -46,6 +53,7 @@ const props = defineProps<{
 
 const { t } = useI18n()
 const inputRef = ref<HTMLInputElement | null>(null)
+const trigger = ref<HTMLButtonElement>()
 const keyword = computed({
   get: () => proxyGroupFilterMap.value[props.groupName] ?? '',
   set: (value: string) => {
@@ -60,15 +68,17 @@ const handlerShowInput = async () => {
   inputRef.value?.focus()
 }
 
-const handlerReset = () => {
+const handlerReset = async () => {
   keyword.value = ''
   delete proxyGroupFilterMap.value[props.groupName]
   showInput.value = false
+  await nextTick()
+  trigger.value?.focus()
 }
 
-const handlerBlur = () => {
-  if (!keyword.value.trim()) {
-    showInput.value = false
-  }
+function handleFocusOut(event: FocusEvent) {
+  const next = event.relatedTarget
+  if (next instanceof Node && (event.currentTarget as HTMLElement).contains(next)) return
+  if (!keyword.value.trim()) showInput.value = false
 }
 </script>

@@ -1,13 +1,49 @@
 @utility base-container {
-  @apply bg-base-100 overflow-hidden rounded-xl shadow-xs;
+  @apply overflow-hidden;
+  min-inline-size: 0;
+  background-color: var(--app-surface);
+  border-radius: var(--app-panel-radius);
+  box-shadow:
+    inset 0 0 0 1px var(--app-border),
+    var(--app-panel-shadow);
 }
 
 @utility floating-menu-panel {
-  @apply border-base-border bg-base-100 text-base-content fixed z-[100000] overflow-y-auto rounded-lg border p-1 shadow-lg;
+  @apply text-base-content fixed z-[100000] overflow-y-auto rounded-lg border p-1 shadow-lg;
+  overscroll-behavior: contain;
+  background-color: var(--app-surface);
+  border-color: var(--app-border);
 }
 
 @utility floating-menu-option {
-  @apply flex cursor-pointer items-center rounded-md px-2 py-1.5 text-sm transition-colors outline-none;
+  @apply flex cursor-pointer items-center rounded-md px-2.5 py-1.5 text-sm transition-colors;
+  min-block-size: 2rem;
+
+  @media (pointer: coarse) {
+    min-block-size: var(--app-control-size);
+  }
+}
+
+@utility dashboard-table-frame {
+  @apply isolate min-h-0 flex-1 backdrop-blur-none!;
+  margin-block: var(--app-page-gap);
+  margin-inline: var(--app-page-gutter);
+  overscroll-behavior: contain;
+
+  &.base-container {
+    overflow: auto;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+@utility dashboard-table-head {
+  @apply sticky top-0 backdrop-blur-none!;
+  background-color: var(--app-surface);
+  box-shadow: 0 1px 0 var(--app-border);
 }
 
 .floating-menu-enter-active,
@@ -68,7 +104,7 @@
 }
 
 .nav-item:focus-visible {
-  outline: 2px solid var(--color-primary);
+  outline: 2px solid var(--app-focus-ring);
   outline-offset: 1px;
 }
 
@@ -78,30 +114,65 @@
 }
 
 .settings-section-label {
-  @apply px-1 pt-5 pb-2 text-xs tracking-wider uppercase first:pt-2;
-  color: color-mix(in srgb, var(--color-base-content) 40%, transparent);
+  @apply px-1 pt-5 pb-2 text-xs font-semibold tracking-wider uppercase first:pt-2;
+  color: var(--app-text-muted);
 }
 .settings-grid {
-  @apply bg-base-100 grid grid-cols-1 overflow-hidden rounded-xl;
+  @apply grid grid-cols-1;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-panel-radius);
+  background-color: var(--app-surface);
 }
 .setting-item {
-  @apply border-base-border flex min-h-12 items-center gap-3 border-b px-4 py-2 outline-none;
+  @apply flex min-h-14 items-center gap-x-3 gap-y-2 py-2;
+  padding-inline: var(--app-panel-padding);
+  &:not(:last-child) {
+    border-block-end: 1px solid var(--app-border);
+  }
+  &:first-child {
+    border-start-start-radius: inherit;
+    border-start-end-radius: inherit;
+  }
   &:last-child {
-    border-bottom: none;
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
+  }
+  &:has(> .setting-item-label) {
+    flex-wrap: wrap;
+  }
+  > .setting-item-label {
+    flex: 1 1 8rem;
+  }
+  > .setting-item-label + :is(.btn, .input, .select, .join, .toggle) {
+    margin-inline-start: auto;
+  }
+  > .join {
+    max-inline-size: 100%;
   }
   .setting-item-label {
-    @apply min-w-0 grow text-sm;
+    @apply min-w-0 grow text-sm wrap-anywhere;
     svg {
-      @apply text-base-content/40 inline-block;
+      display: inline-block;
+      color: var(--app-text-muted);
     }
   }
   .setting-item-summary {
-    @apply text-base-content/45 mt-0.5 block text-xs leading-4 font-normal;
+    @apply mt-0.5 block text-xs leading-4 font-normal;
+    color: var(--app-text-muted);
   }
   &:focus-visible {
-    @apply ring-primary ring-2 ring-inset;
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: -2px;
   }
 }
 .settings-dependent-item {
-  @apply bg-base-200/25 pl-7;
+  background-color: var(--app-surface-muted);
+  padding-inline-start: calc(var(--app-panel-padding) + 0.75rem);
+}
+
+@media (pointer: coarse) {
+  .setting-item > :is(.btn-sm, .input-sm, .select-sm),
+  .setting-item > .join > :is(.btn-sm, .input-sm, .select-sm) {
+    min-block-size: var(--app-control-size);
+  }
 }

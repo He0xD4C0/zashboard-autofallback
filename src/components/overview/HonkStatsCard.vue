@@ -48,8 +48,9 @@
         <div class="text-2xl font-extralight tabular-nums">{{ totalStats.activeConns }}</div>
       </div>
     </div>
-    <div class="h-96">
+    <div class="flex h-[clamp(14rem,45dvh,24rem)] flex-col">
       <VirtualTable
+        :label="t('honkStatsOutbounds')"
         :data="outbounds"
         :columns="columns"
         sorting-key="config/honk-outbound-stats-table-sorting"

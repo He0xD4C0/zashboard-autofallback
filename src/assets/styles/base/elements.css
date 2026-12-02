@@ -1,3 +1,23 @@
+:root {
+  background-color: var(--app-canvas);
+}
+
+:root:not([data-theme]) {
+  color-scheme: light dark;
+}
+
+@layer base {
+  :root,
+  [data-theme] {
+    accent-color: var(--color-primary);
+  }
+
+  :where(a:any-link, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
 div {
   @apply scrollbar-thin;
 }

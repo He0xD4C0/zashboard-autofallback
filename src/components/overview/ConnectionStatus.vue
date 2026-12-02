@@ -1,11 +1,13 @@
 <template>
-  <div class="bg-base-200/30 flex flex-col rounded-xl p-4">
+  <article class="flex min-w-0 flex-col rounded-field border border-(--app-border) bg-(--app-surface-muted) p-(--app-panel-padding)">
     <div class="flex items-center justify-between">
-      <div class="text-base-content/60 text-xs font-semibold tracking-wider uppercase">
+      <h2 class="text-xs font-semibold tracking-wide text-(--app-text-muted)">
         {{ $t('latency') }}
-      </div>
+      </h2>
       <button
-        class="btn btn-ghost btn-xs btn-circle"
+        class="btn btn-ghost btn-sm btn-circle"
+        type="button"
+        :aria-label="$t('testLatency')"
         :disabled="isTesting"
         @click="getLatency"
       >
@@ -16,14 +18,14 @@
       </button>
     </div>
 
-    <div class="mt-2 grid grid-cols-2 gap-4">
+    <div class="mt-2 grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3">
       <div
         v-for="item in latencyItems"
         :key="item.name"
-        class="flex flex-col gap-0.5"
+        class="flex min-w-0 flex-col gap-0.5"
       >
         <div class="flex items-center gap-1.5">
-          <span class="text-base-content/70 inline-block w-14 shrink-0 text-xs">{{
+          <span class="inline-block w-16 shrink-0 text-xs text-(--app-text-muted)">{{
             item.name
           }}</span>
           <LatencyChart
@@ -50,7 +52,7 @@
         </div>
       </div>
     </div>
-  </div>
+  </article>
 </template>
 
 <script setup lang="ts">

@@ -5,26 +5,24 @@
       :duration="350"
       @after-leave="onAfterLeave"
     >
-      <div
+      <dialog
         v-show="isOpen"
-        ref="backdropRef"
+        ref="dialog"
         class="modal"
-        :class="{ 'modal-open': isPresenting }"
         :style="backdropSwipeStyle"
-        role="dialog"
-        aria-modal="true"
-        :aria-labelledby="title ? 'dialog-title' : undefined"
-        @keydown.escape="close"
+        :aria-labelledby="title ? titleId : undefined"
+        @cancel.prevent="close"
+        @close="!dialog?.open && close()"
       >
         <div
-          class="modal-backdrop w-screen"
+          class="modal-backdrop w-full"
           aria-hidden="true"
           @click="close"
         />
 
         <div
           ref="modalBoxRef"
-          class="modal-box bg-base-100 relative flex flex-col overflow-hidden p-0 outline-none max-md:max-h-[85dvh] max-md:min-h-[40dvh]"
+          class="modal-box dialog-box bg-base-100 relative flex flex-col overflow-hidden p-0 outline-none"
           :class="boxClass"
           :style="boxSwipeStyle"
           tabindex="-1"
@@ -36,35 +34,37 @@
           @touchcancel="onTouchCancel"
           @transitionend.self="onBoxTransitionEnd"
         >
-          <div
+          <header
             v-if="title && isOpen"
-            id="dialog-title"
-            class="border-base-content/10 relative shrink-0 border-b px-4 py-2 text-base font-bold"
+            class="dialog-header"
           >
-            {{ title }}
-            <slot name="title-right" />
-            <button
-              type="button"
-              class="btn btn-circle btn-ghost btn-xs absolute top-2 right-2"
-              aria-label="close"
-              @click="close"
+            <h2
+              :id="titleId"
+              class="dialog-title font-semibold"
             >
-              <XMarkIcon class="h-4 w-4" />
-            </button>
-          </div>
+              {{ title }}
+            </h2>
+            <div class="dialog-actions">
+              <slot name="title-right" />
+              <button
+                type="button"
+                class="btn btn-circle btn-ghost btn-sm dialog-close"
+                :aria-label="$t('close')"
+                @click="close"
+              >
+                <XMarkIcon class="size-5" />
+              </button>
+            </div>
+          </header>
           <div
             v-if="isOpen"
-            class="min-h-0 overflow-y-auto max-md:flex-1 md:max-h-[90dvh]"
-            :class="
-              noPadding
-                ? 'p-0 max-md:pb-[env(safe-area-inset-bottom)]'
-                : 'p-4 max-md:pb-[calc(1rem+env(safe-area-inset-bottom))]'
-            "
+            class="dialog-content"
+            :class="{ 'dialog-content-flush': noPadding }"
           >
             <slot />
           </div>
         </div>
-      </div>
+      </dialog>
     </Transition>
   </Teleport>
 </template>
@@ -72,7 +72,7 @@
 <script setup lang="ts">
 import { useDialogOpenState } from '@/composables/use-dialog-state'
 import { XMarkIcon } from '@heroicons/vue/24/outline'
-import { computed, ref, watch, type CSSProperties } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, useTemplateRef, watch, type CSSProperties } from 'vue'
 
 const MOBILE_MEDIA_QUERY = '(width < 48rem)'
 const DIRECTION_LOCK_DISTANCE = 10
@@ -85,6 +85,7 @@ const SETTLE_TIMEOUT = 450
 type SwipeState = 'idle' | 'pending' | 'dragging' | 'settling' | 'dismissing' | 'rejected'
 
 const isOpen = defineModel<boolean>()
+const titleId = useId()
 defineProps<{
   noPadding?: boolean
   boxClass?: string
@@ -141,23 +142,38 @@ const backdropSwipeStyle = computed<CSSProperties | undefined>(() => {
 
 useDialogOpenState(isOpen)
 
-const isPresenting = ref(!!isOpen.value)
+const dialog = useTemplateRef<HTMLDialogElement>('dialog')
 
 const onAfterLeave = () => {
-  isPresenting.value = false
+  if (!isOpen.value) dialog.value?.close()
   resetSwipe()
 }
 
-watch(isOpen, (val) => {
-  if (val) {
-    isPresenting.value = true
-    resetSwipe()
-    requestAnimationFrame(() => {
-      modalBoxRef.value?.focus()
-    })
-  } else if (swipeState.value !== 'dismissing') {
-    resetSwipe()
-  }
+watch(
+  [isOpen, dialog],
+  ([open, element]) => {
+    if (open && element) {
+      resetSwipe()
+      if (!element.open) {
+        element.showModal()
+        requestAnimationFrame(() => {
+          if (isOpen.value && element.open && !element.contains(document.activeElement)) {
+            const first = element.querySelector<HTMLElement>('[autofocus]') ??
+              element.querySelector<HTMLButtonElement>('.dialog-close') ?? modalBoxRef.value
+            first?.focus({ preventScroll: true })
+          }
+        })
+      }
+    } else if (swipeState.value !== 'dismissing') {
+      resetSwipe()
+    }
+  },
+  { flush: 'post' },
+)
+
+onBeforeUnmount(() => {
+  dialog.value?.close()
+  resetSwipe()
 })
 
 function isAtTopOfScrollableAncestors(target: EventTarget | null) {
@@ -320,8 +336,63 @@ function enter() {
 </script>
 
 <style scoped>
+.modal:not([open]) {
+  display: none;
+}
+
 .modal {
+  border: 0;
   opacity: 1;
+}
+
+.dialog-box {
+  --dialog-top-space: max(0.75rem, env(safe-area-inset-top));
+  --dialog-bottom-space: max(0.75rem, env(safe-area-inset-bottom));
+  max-block-size: calc(100dvh - var(--dialog-top-space) - var(--dialog-bottom-space));
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-panel-radius);
+  box-shadow: var(--app-panel-shadow);
+}
+
+.dialog-header {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.75rem;
+  padding-block: 0.375rem;
+  padding-inline: var(--app-panel-padding) 0.5rem;
+  border-block-end: 1px solid var(--app-border);
+}
+
+.dialog-title {
+  flex: 1 1 8rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.dialog-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-inline-start: auto;
+}
+
+.dialog-close {
+  min-inline-size: var(--app-icon-control-size);
+  min-block-size: var(--app-icon-control-size);
+}
+
+.dialog-content {
+  --dialog-padding: var(--app-panel-padding);
+  min-block-size: 0;
+  padding: var(--dialog-padding);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.dialog-content-flush {
+  --dialog-padding: 0rem;
 }
 
 .modal-enter-active,
@@ -346,6 +417,15 @@ function enter() {
 }
 
 @media (width < 48rem) {
+  .dialog-box {
+    max-block-size: calc(100dvh - var(--dialog-top-space));
+    border-radius: var(--app-panel-radius) var(--app-panel-radius) 0 0;
+  }
+
+  .dialog-content {
+    padding-block-end: calc(var(--dialog-padding) + env(safe-area-inset-bottom));
+  }
+
   .modal-enter-from .modal-box,
   .modal-leave-to .modal-box {
     transform: translateY(100%);

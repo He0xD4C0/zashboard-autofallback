@@ -9,10 +9,10 @@
   >
     <div
       v-if="confirmDialogState"
-      class="flex max-h-[65dvh] min-h-0 flex-col gap-4 p-2 max-md:max-h-[50dvh]"
+      class="flex max-h-[65dvh] min-h-0 flex-col gap-4"
     >
       <div class="min-h-0 overflow-y-auto overscroll-contain pr-1">
-        <p class="text-sm break-all whitespace-pre-wrap">
+        <p class="text-sm wrap-anywhere whitespace-pre-wrap">
           {{ confirmDialogState.message }}
         </p>
         <a
@@ -25,7 +25,7 @@
           {{ confirmDialogState.link.text }}
         </a>
       </div>
-      <div class="flex shrink-0 items-center justify-end gap-2">
+      <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
         <label
           v-if="confirmDialogState.checkboxText"
           class="mr-auto flex cursor-pointer items-center gap-2 text-sm"
@@ -38,12 +38,15 @@
           {{ confirmDialogState.checkboxText }}
         </label>
         <button
+          type="button"
           class="btn btn-sm"
+          autofocus
           @click="handleCancel"
         >
           {{ confirmDialogState.cancelText || $t('cancel') }}
         </button>
         <button
+          type="button"
           :class="['btn btn-sm', confirmDialogState.confirmButtonClass || 'btn-primary']"
           @click="handleConfirm"
         >

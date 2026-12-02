@@ -3,6 +3,11 @@
     class="home-page bg-base-200 flex size-full min-w-0"
     :class="sidebarLayoutCollapsed ? 'sidebar-collapsed' : 'sidebar-expanded'"
   >
+    <a
+      href="#workspace-content"
+      class="workspace-skip-link rounded-field bg-base-100 text-base-content px-3 py-2 font-medium"
+      @click.prevent="pageRef?.focus()"
+    >{{ t('skipToContent') }}</a>
     <div
       v-if="!isMiddleScreen"
       class="relative z-40 flex-none overflow-visible transition-none"
@@ -40,7 +45,9 @@
         ref="swiperRef"
       >
         <div
+          id="workspace-content"
           ref="pageRef"
+          tabindex="-1"
           class="absolute flex h-full w-full flex-col overflow-y-auto"
         >
           <Transition
@@ -364,6 +371,21 @@ checkUIUpdate().catch(() => {})
 </script>
 
 <style>
+.workspace-skip-link {
+  position: fixed;
+  inset-block-start: max(0.5rem, env(safe-area-inset-top));
+  inset-inline-start: 0.5rem;
+  z-index: 60;
+}
+.workspace-skip-link:not(:focus) {
+  clip-path: inset(50%);
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  padding: 0;
+  white-space: nowrap;
+}
+
 .page-settings-dialog {
   position: fixed;
   inset-block: 0;

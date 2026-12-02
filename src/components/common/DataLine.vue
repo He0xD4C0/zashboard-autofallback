@@ -1,8 +1,8 @@
 <template>
-  <div class="flex min-h-11 items-center justify-between gap-3 px-4 py-2">
-    <span class="text-base-content/55 flex-shrink-0">{{ label }}</span>
+  <div class="flex min-h-11 items-baseline justify-between gap-3 px-(--app-panel-padding) py-2">
+    <span class="max-w-1/2 wrap-anywhere text-(--app-text-muted)">{{ label }}</span>
     <span
-      class="text-right break-all"
+      class="min-w-0 text-end wrap-anywhere"
       :class="mono && 'font-mono text-xs'"
       >{{ value }}</span
     >

@@ -89,9 +89,15 @@ const groups = computed(() =>
 watch(
   [primaryRoute, navigation],
   ([, nav]) => {
-    nav
-      ?.querySelector('[aria-current="page"], [aria-current="location"]')
-      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    if (!nav) return
+    const active = nav.querySelector('[aria-current="page"], [aria-current="location"]')
+    if (!active) return
+
+    // Scrolling the link itself also moves the browser's starting point for Tab.
+    const link = active.getBoundingClientRect()
+    const bounds = nav.getBoundingClientRect()
+    if (link.top < bounds.top) nav.scrollTop += link.top - bounds.top
+    else if (link.bottom > bounds.bottom) nav.scrollTop += link.bottom - bounds.bottom
   },
   { flush: 'post' },
 )

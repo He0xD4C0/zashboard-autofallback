@@ -1,5 +1,6 @@
 <template>
   <VirtualTable
+    :label="t('logs')"
     :data="logs"
     :columns="columns"
     sorting-key="config/logs-table-sorting"

@@ -1,9 +1,12 @@
 <template>
-  <label
+  <div
     ref="anchorRef"
+    @click.self="inputRef?.focus()"
     :class="['input input-sm', { 'pe-1': clearable }]"
   >
     <input
+      :id="inputId"
+      :aria-label="ariaLabel"
       v-model="inputValue"
       ref="inputRef"
       type="text"
@@ -17,7 +20,7 @@
       :aria-activedescendant="
         isMenuOpen && activeMenuIndex >= 0 ? optionId(activeMenuIndex) : undefined
       "
-      aria-autocomplete="list"
+      :aria-autocomplete="menus?.length ? 'list' : undefined"
       @click="toggleMenu"
       @keydown="handleInputKeydown"
       @input="handleInput"
@@ -26,7 +29,8 @@
     <button
       v-if="clearable"
       type="button"
-      class="btn btn-ghost btn-circle btn-xs h-5 min-h-5 w-5 shrink-0 p-0"
+      class="btn btn-ghost btn-circle btn-xs shrink-0 p-0"
+      :aria-label="$t('clear')"
       @click="clearInput"
     >
       <XMarkIcon class="h-3 w-3" />
@@ -34,7 +38,7 @@
 
     <Teleport
       v-if="isMounted"
-      to="#app-content"
+      :to="anchorRef?.closest('dialog') || '#app-content'"
     >
       <Transition name="floating-menu">
         <div
@@ -68,7 +72,7 @@
             <button
               v-if="menusDeleteable"
               type="button"
-              class="btn btn-ghost btn-circle btn-xs ml-2 h-5 min-h-5 w-5 flex-none p-0"
+              class="btn btn-ghost btn-circle btn-xs ms-2 flex-none p-0"
               :aria-label="`${$t('delete')}: ${item}`"
               @pointerdown.prevent
               @click.stop="deleteMenuItem(item)"
@@ -79,7 +83,7 @@
         </div>
       </Transition>
     </Teleport>
-  </label>
+  </div>
 </template>
 
 <script lang="ts" setup>
@@ -94,6 +98,8 @@ const emits = defineEmits<{
 }>()
 
 const props = defineProps<{
+  inputId?: string
+  ariaLabel?: string
   placeholder?: string
   name?: string
   autocomplete?: string
