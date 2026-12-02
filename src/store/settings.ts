@@ -214,7 +214,6 @@ export const autoDisconnectIdleUDP = useStorage('config/auto-disconnect-idle-udp
 export const autoDisconnectIdleUDPTime = useStorage('config/auto-disconnect-idle-udp-time', 300)
 export const keyboardShortcuts = useStorage<Record<string, string>>('config/keyboard-shortcuts', {})
 
-export const splitOverviewPage = useStorage('config/split-overview-page', false)
 export const autoIPCheck = useStorage('config/auto-ip-check', true)
 export const ipCheckPrimaryAPI = useStorage<IP_INFO_API>(
   'config/ip-check-primary-api',

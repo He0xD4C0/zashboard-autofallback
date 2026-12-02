@@ -17,6 +17,7 @@ import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
@@ -32,7 +33,20 @@ LOG = logging.getLogger("panel")
 RULE_TASKS = {"rules", "local-rules", "official-rules"}
 PUBLIC = {"start", "stop", "restart", "upgrade", "rollback"} | RULE_TASKS
 TASKS = {"refresh", "score", "purity", "validate", "watchdog"}
-MANAGED_JOBS = {"apply", "managed-select", "managed-probe"}
+MANAGED_NODE_PROBE = "managed-probe-node"
+MANAGED_JOBS = {"apply", "managed-select", "managed-probe", MANAGED_NODE_PROBE}
+
+
+def mixed_port_publication():
+    try:
+        address = ip_address(os.environ.get("PANEL_MIXED_PUBLISH_ADDRESS", ""))
+        port = int(os.environ.get("PANEL_MIXED_PUBLISH_PORT", ""))
+    except ValueError:
+        return None
+    if not 1 <= port <= 65535:
+        return None
+    return {"address": str(address), "port": port, "loopback": address.is_loopback,
+            "wildcard": address.is_unspecified}
 
 
 @dataclass
@@ -124,9 +138,16 @@ class CoreManager:
         with self.lock:
             result = {**self.state, "status": self.phase, "message": self.message,
                       "busy": self.active is not None, "autoFallback": self.settings["autoFallback"]}
+            if publication := mixed_port_publication():
+                result["mixedPortPublication"] = publication
             if self.managed:
                 result.update(self.managed.revisions(), fallbackIntervalSeconds=self.watchdog_interval,
                               nodeSelectionBusy=self.selecting_node())
+                active_job = self.jobs.get(self.active)
+                if active_job and active_job.action == MANAGED_NODE_PROBE:
+                    result["activeProbe"] = {"scope": "node", "id": active_job.payload["id"]}
+                elif active_job and active_job.action in {"managed-probe", "watchdog"}:
+                    result["activeProbe"] = {"scope": "pool", "scheduled": active_job.payload is None}
             if identifier is not None:
                 job = self.jobs.get(identifier)
                 if job is None:
@@ -241,19 +262,23 @@ class CoreManager:
     def preview_subscription(self, body):
         with self.lock:
             version = self.state["current"]
-            if not version:
-                raise RuntimeError("Mihomo has no installed version")
             if self.shutting_down.is_set():
-                raise RuntimeError("Panel is shutting down")
-            if self.managed:
-                entry, cache = self.managed.preview_entry(body)
-            else:
-                entry = subscriptions.preview_entry(self.subscription_pool, body)
-                cache = self.subscription_cache / subscriptions.cache_key(entry) if "url" not in body else None
+                raise subscription_preview.PreviewError("request", "shutdown")
+            try:
+                if self.managed:
+                    entry, cache, base = self.managed.preview_entry(body)
+                else:
+                    entry = subscriptions.preview_entry(self.subscription_pool, body)
+                    cache = self.subscription_cache / subscriptions.cache_key(entry) if "url" not in body else None
+                    base = None
+            except ValueError:
+                raise subscription_preview.PreviewError("request", "invalid_request") from None
         if not self.preview_lock.acquire(blocking=False):
-            raise RuntimeError("another subscription preview is running")
+            raise subscription_preview.PreviewError("request", "busy")
         try:
-            return subscription_preview.preview(entry, cache, releases.executable(version))
+            binary = releases.executable(version) if version else None
+            options = {"cache_base": base} if base is not None else {}
+            return subscription_preview.preview(entry, cache, binary, **options)
         finally:
             self.preview_lock.release()
 
@@ -280,21 +305,25 @@ class CoreManager:
     def node_request(self, body):
         with self.lock:
             managed_store.assert_revision(self.managed.state, body)
-            if body["action"] == "mode":
+            action = body["action"]
+            if action == "mode":
                 enabled = managed_store.bool_field(body, "enabled", self.settings["autoFallback"])
                 self.set_auto_fallback(enabled)
                 return None
-            if body["action"] == "interval":
+            if action == "interval":
                 self.set_fallback_interval(body.get("seconds"))
                 return None
-            if body["action"] == "select":
-                if self.settings["autoFallback"]:
-                    raise RuntimeError("manual selection is locked while automatic fallback is enabled")
-                if managed_nodes.find_node(self.managed.pool(), body.get("id")) is None:
-                    raise ValueError("node not found")
-                managed_store.bool_field(body, "disconnect", False)
-                return self.submit("managed-select", payload=body)
-            return self.submit("managed-probe", payload=body)
+            if action == "probe" and "id" not in body:
+                return self.submit("managed-probe", payload=body)
+            if action == "select" and self.settings["autoFallback"]:
+                raise RuntimeError("manual selection is locked while automatic fallback is enabled")
+            node_id = body.get("id")
+            if not isinstance(node_id, str) or managed_nodes.find_node(self.managed.pool(), node_id) is None:
+                raise ValueError("node not found")
+            if action == "probe":
+                return self.submit(MANAGED_NODE_PROBE, payload=body)
+            managed_store.bool_field(body, "disconnect", False)
+            return self.submit("managed-select", payload=body)
 
     def interrupt_job(self):
         try:
@@ -305,7 +334,7 @@ class CoreManager:
     def launch(self, identifier):
         self.active = identifier
         job = self.jobs[identifier]
-        if self.managed and job.action in {"managed-probe", "watchdog"} and not (job.payload or {}).get("id"):
+        if self.managed and job.action in {"managed-probe", "watchdog"}:
             self.next_watchdog = time.monotonic() + self.watchdog_interval
         self.worker = threading.Thread(target=self.run_job, args=(identifier,), daemon=True)
         self.worker.start()
@@ -420,15 +449,17 @@ class CoreManager:
                 raise RuntimeError("manual selection is locked while automatic fallback is enabled")
             self.managed.require_healthy(binary, node)
             job.message = self.managed.switch(binary, node, preferred=True, disconnect=job.payload.get("disconnect", False)) or ""
-        elif (job.payload or {}).get("id"):
+        elif job.action == MANAGED_NODE_PROBE:
             self.managed.probe_one(binary, job.payload["id"])
         else:
-            reason = self.managed.health_check(binary, lambda: self.settings["autoFallback"])
-            if reason:
-                job.message = reason
-                LOG.info("Panel selected a new active exit (%s)", reason)
-            if self.wait_task("watchdog", binary):
-                LOG.warning("Managed route diagnostics unavailable")
+            try:
+                reason = self.managed.health_check(binary, lambda: self.settings["autoFallback"])
+                if reason:
+                    job.message = reason
+                    LOG.info("Panel selected a new active exit (%s)", reason)
+            finally:
+                if self.wait_task("watchdog", binary):
+                    LOG.warning("Managed route diagnostics unavailable")
 
     def stop_children(self):
         with self.lock:
@@ -741,6 +772,8 @@ class Handler(BaseHTTPRequestHandler):
                     body["action"], body.get("version", ""), body.get("skipScore") is True,
                     body.get("url", ""), local_rules=body.get("rules"), payload=body,
                 )
+        except subscription_preview.PreviewError as exc:
+            self.send_json(exc.http_status, exc.response)
         except (ValueError, UnicodeError) as exc:
             self.send_json(400, {"error": str(exc) if not isinstance(exc, json.JSONDecodeError) else "invalid JSON"})
         except RuntimeError as exc:
@@ -749,7 +782,9 @@ class Handler(BaseHTTPRequestHandler):
             if policy_request:
                 error = "could not update Panel settings"
             elif preview_request:
-                error = "could not run the subscription preview"
+                failure = subscription_preview.PreviewError("request", "request_failed")
+                self.send_json(failure.http_status, failure.response)
+                return
             else:
                 error = "could not save subscription pool"
             self.send_json(500, {"error": error})

@@ -1,7 +1,72 @@
 export type ManagedSourceKind = 'subscriptions' | 'rules'
-export type RuleTarget = 'DIRECT' | '出口'
+export const ruleTargets = ['DIRECT', '出口'] as const
+export type RuleTarget = (typeof ruleTargets)[number]
 export type RuleBehavior = 'domain' | 'ipcidr'
 export type RuleFormat = 'yaml' | 'text' | 'mrs'
+
+export type MixedPortPublication = {
+  address: string
+  port: number
+  loopback: boolean
+  wildcard: boolean
+}
+
+export type ManagedSubscriptionUsage = {
+  uploadBytes?: number
+  downloadBytes?: number
+  totalBytes?: number
+  expiresAt?: string
+}
+
+export type ManagedSubscriptionPreviewSummary = {
+  source: 'fresh' | 'cache'
+  checkedAt: string
+  reachable: number
+  total: number
+}
+
+export type ManagedSubscriptionMetadata = {
+  lastSuccessAt: string | null
+  usage: ManagedSubscriptionUsage | null
+  usageRecorded?: boolean
+  lastPreview: ManagedSubscriptionPreviewSummary | null
+  lastAttempt?: ManagedSubscriptionPreviewAttempt | null
+}
+
+export type ManagedSubscriptionPreviewIssue = {
+  stage: 'request' | 'download' | 'parse' | 'startup' | 'probe'
+  code:
+    | 'invalid_request' | 'request_failed' | 'busy' | 'shutdown' | 'timeout' | 'http_error' | 'too_large'
+    | 'download_failed' | 'invalid_source' | 'core_unavailable' | 'probe_unavailable'
+  status?: number
+}
+
+export type ManagedSubscriptionPreviewAttempt = {
+  status: 'ok' | 'error'
+  checkedAt: string
+  elapsedMs: number
+  source?: 'fresh' | 'cache'
+  issue?: ManagedSubscriptionPreviewIssue
+}
+
+export type ManagedSubscriptionPreview = {
+  name: string
+  source: 'fresh' | 'cache'
+  nodes: { name: string; type: string; delayMs: number | null }[]
+  checkedAt?: string
+  elapsedMs?: number
+  sourceCheckedAt?: string | null
+  usage?: ManagedSubscriptionUsage | null
+  usageRecorded?: boolean
+  warning?: ManagedSubscriptionPreviewIssue
+}
+
+export type ManagedSubscriptionPreviewFailure = {
+  issue: ManagedSubscriptionPreviewIssue
+  checkedAt: string
+  elapsedMs: number
+  lastResult?: ManagedSubscriptionPreview
+}
 
 export type ManagedSource = {
   id: string
@@ -11,6 +76,7 @@ export type ManagedSource = {
   position: number
   cached: boolean
   lastError?: string | null
+  subscriptionMetadata?: ManagedSubscriptionMetadata
   behavior?: RuleBehavior
   format?: RuleFormat
 }

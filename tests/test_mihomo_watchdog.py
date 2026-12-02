@@ -13,13 +13,16 @@ import threading
 import time
 import unittest
 import urllib.request
+from datetime import datetime
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote
 from unittest.mock import patch
 
 import yaml
 
-from panel import jobs
+from panel import control_plane, jobs, managed_nodes, runtime
 
 WATCHDOG = Path(__file__).resolve().parents[1] / "tools" / "watchdog.py"
 MIHOMO_TEST_BIN = os.environ.get("MIHOMO_TEST_BIN")
@@ -43,6 +46,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
             status, body = "200 OK", self.server.node.encode()
         elif path == "/health" and self.server.fail_health:
             status = "403 Forbidden"
+        if delay := getattr(self.server, "delay", None):
+            time.sleep(delay)
         self.wfile.write(
             f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
             + body
@@ -54,6 +59,147 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
 @unittest.skipUnless(MIHOMO_TEST_BIN, "set MIHOMO_TEST_BIN to run against a real Mihomo instance")
 class MihomoWatchdogTests(unittest.TestCase):
+    def test_panel_confirms_three_failures_and_publishes_and_revokes_direct_rule(self):
+        class DirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"direct")
+
+            def log_message(self, *_):
+                pass
+
+        with tempfile.TemporaryDirectory() as temporary, contextlib.ExitStack() as cleanup:
+            root = Path(temporary)
+            artifacts, home, probe_home, run, panel_dir = (
+                root / name for name in ("artifacts", "cache", "probe", "runtime", "panel")
+            )
+            for directory in (artifacts, home, probe_home, run, panel_dir):
+                directory.mkdir()
+
+            def serve(handler):
+                server = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
+                worker = threading.Thread(target=server.serve_forever)
+                worker.start()
+                cleanup.callback(worker.join)
+                cleanup.callback(server.shutdown)
+                return server
+
+            proxies = []
+            servers = {}
+            for name in ("primary", "backup"):
+                server = serve(ProxyHandler)
+                server.node, server.fail_health, server.delay = name, False, 0.025
+                servers[name] = server
+                proxies.append({"name": name, "type": "http", "server": "127.0.0.1", "port": server.server_port})
+            direct = serve(DirectHandler)
+            with socket.socket() as controller_socket, socket.socket() as mixed_socket:
+                for sock in (controller_socket, mixed_socket):
+                    sock.bind(("127.0.0.1", 0))
+                api_port = controller_socket.getsockname()[1]
+                mixed_port = mixed_socket.getsockname()[1]
+            api_url = f"http://127.0.0.1:{api_port}"
+            token = "isolated-test"
+            host = "route.fixture.test"
+            target = f"http://{host}:{direct.server_port}"
+            config, probe_config = artifacts / "config.yaml", artifacts / "probe-config.yaml"
+            local_nodes = root / "local-nodes.yaml"
+            local_nodes.write_text(yaml.safe_dump(proxies))
+            config.write_text(yaml.safe_dump({"proxies": proxies}))
+            (panel_dir / "mihomo-base.yaml").write_text(yaml.safe_dump({
+                "mode": "rule", "ipv6": False, "log-level": "info", "hosts": {host: "127.0.0.1"},
+            }))
+            official = {
+                "private_domains": ["+.local"], "private_ips": ["10.0.0.0/8"],
+                "overseas_domains": ["+.foreign.test"], "mainland_domains": ["+.mainland.test"],
+                "mainland_ips": ["192.0.2.0/24"], "revision": "a" * 40,
+            }
+            read_controller = partial(runtime.controller, api=api_url, secret=token)
+            with (
+                patch.dict(os.environ, {"DATA_DIR": str(root), "PANEL_MIGRATION_ACTIVE": "primary"}),
+                patch.multiple(
+                    control_plane, DATA=root, ARTIFACTS=artifacts, RUNTIME=run, CACHE=home,
+                    API=api_url, CONFIG=config, PROBE_CONFIG=probe_config, PROBE_DIR=probe_home,
+                    controller=read_controller,
+                ),
+                patch.multiple(control_plane.merge, API_LISTEN=f"127.0.0.1:{api_port}", API_SECRET=token,
+                               MIXED_PORT=mixed_port, TPROXY_PORT="", LOCAL_NODES=local_nodes,
+                               SCORES=root / "scores.json"),
+                patch.object(control_plane.rulesets, "editable_document", return_value={}),
+                patch.object(control_plane.managed_rules, "fetch_official", return_value=official),
+                patch.object(managed_nodes, "HEALTH_URL", target + "/health"),
+            ):
+                panel = control_plane.ManagedControl(root / "subscriptions.yaml", root / "subscription-cache", token)
+                panel.activate(MIHOMO_TEST_BIN, initial=True)
+                with (root / "kernel.log").open("w") as log:
+                    process = subprocess.Popen(runtime.kernel(MIHOMO_TEST_BIN, home, config), stdout=log, stderr=log)
+                cleanup.callback(runtime.terminate, process)
+                runtime.wait_ready(process, api_url, expected_rules=yaml.safe_load(config.read_text())["rule-providers"],
+                                   timeout=5, secret=token)
+                group_path = "/proxies/" + quote("出口", safe="")
+
+                def request(path):
+                    connection = http.client.HTTPConnection("127.0.0.1", mixed_port, timeout=3)
+                    try:
+                        connection.request("GET", target + path)
+                        response = connection.getresponse()
+                        return response.status, response.read()
+                    finally:
+                        connection.close()
+
+                self.assertEqual(read_controller(group_path)["now"], "primary")
+                self.assertEqual(request("/service"), (200, b"primary"))
+                self.assertEqual(request("/health"), (204, b""))
+                servers["primary"].fail_health = True
+                self.assertEqual(request("/health"), (403, b""))
+                initial = panel.state["activeId"]
+                for round_number in range(1, 4):
+                    with self.subTest(round=round_number):
+                        reason = panel.health_check(MIHOMO_TEST_BIN, lambda: True)
+                        if round_number < 3:
+                            self.assertIsNone(reason)
+                            self.assertEqual(panel.state["activeId"], initial)
+                            self.assertEqual(read_controller(group_path)["now"], "primary")
+                        else:
+                            self.assertEqual(reason, "hard-failure")
+                now = read_controller(group_path)
+                self.assertEqual((now["now"], now["all"]), ("backup", ["backup"]))
+                self.assertEqual(request("/service"), (200, b"backup"))
+                self.assertEqual(request("/health"), (204, b""))
+                rounds = json.loads(panel.patrol_path.read_text())["rounds"]
+                self.assertEqual([(entry["ok"], entry["unmeasured"]) for entry in rounds], [(1, 0)] * 3)
+                latest = rounds[-1]
+                self.assertEqual((latest["action"], latest["previous"], latest["selected"]),
+                                 ("switched", "primary", "backup"))
+                samples = json.loads(panel.health_path.read_text())[initial]["samples"]
+                self.assertEqual(len(samples), 3)
+                self.assertTrue(all(sample["probeAvailable"] and sample["delayMs"] is None for sample in samples))
+                failed, switched, confirmed = map(
+                    datetime.fromisoformat, (latest["failedAt"], latest["switchedAt"], latest["confirmedAt"]),
+                )
+                self.assertAlmostEqual(failed.timestamp(), samples[0]["at"], places=5)
+                self.assertLess(failed, switched)
+                self.assertLessEqual(switched, confirmed)
+                self.assertNotIn("awaitingId", latest)
+
+                rule = f"DOMAIN,{host},DIRECT"
+                panel.edit("rules", {"action": "local-rules", "rules": [rule],
+                                     "revision": panel.revisions()["revision"]})
+                self.assertTrue(panel.revisions()["pending"])
+                self.assertEqual(request("/service"), (200, b"backup"))
+                panel.activate(MIHOMO_TEST_BIN, revision=panel.revisions()["revision"])
+                self.assertFalse(panel.revisions()["pending"])
+                self.assertIn(rule, yaml.safe_load(config.read_text())["rules"])
+                self.assertEqual(request("/service"), (200, b"direct"))
+
+                panel.edit("rules", {"action": "local-rules", "rules": [], "revision": panel.revisions()["revision"]})
+                self.assertEqual(request("/service"), (200, b"direct"))
+                panel.activate(MIHOMO_TEST_BIN, revision=panel.revisions()["revision"])
+                self.assertFalse(panel.revisions()["pending"])
+                self.assertNotIn(rule, yaml.safe_load(config.read_text())["rules"])
+                self.assertEqual(request("/service"), (200, b"backup"))
+                self.assertFalse(panel.journal.exists())
+
     def test_native_failover_and_observation_preserve_unpinned_selection(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as cleanup:
             root = Path(tmp)

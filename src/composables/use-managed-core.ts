@@ -32,6 +32,7 @@ class RequestError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly response?: unknown,
   ) {
     super(message)
   }
@@ -68,6 +69,9 @@ watch(
 export const managedErrorMessage = (cause: unknown) =>
   cause instanceof RequestError ? cause.message : t('managedCoreUnavailable')
 
+export const managedErrorResponse = (cause: unknown) =>
+  cause instanceof RequestError ? cause.response : undefined
+
 export async function requestManaged<T>(url: URL, body?: object, timeout = 5000): Promise<T> {
   const backend = activeBackend.value
   if (!backend) throw new RequestError(401, t('unauthorizedTip'))
@@ -90,7 +94,7 @@ export async function requestManaged<T>(url: URL, body?: object, timeout = 5000)
   const data = await response.json().catch(() => null)
   if (backend !== activeBackend.value) throw new RequestError(401, t('unauthorizedTip'))
   if (!response.ok || !data) {
-    throw new RequestError(response.status, data?.error || t('managedCoreUnavailable'))
+    throw new RequestError(response.status, data?.error || t('managedCoreUnavailable'), data)
   }
   return data as T
 }

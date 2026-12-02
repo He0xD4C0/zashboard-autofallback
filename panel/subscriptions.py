@@ -1,18 +1,22 @@
 """Stage subscriptions in pool order and reuse a validated source during an outage."""
 
 import hashlib
+import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
 
 from panel.merge import _load_source
+from panel.runtime import atomic_copy
 from tools.rules import atomic_text
 
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -123,19 +127,98 @@ def load_source(path, name):
         return None
 
 
-def download(entry, target, *, timeout=60, size_limit=None):
+def timestamp(seconds=None):
+    value = datetime.now(timezone.utc) if seconds is None else datetime.fromtimestamp(seconds, timezone.utc)
+    return value.isoformat()
+
+
+def usage_headers(headers):
+    status, usage = None, None
+    for block in re.split(rb"\r?\n\r?\n", headers or b""):
+        lines = block.splitlines()
+        response = re.match(rb"HTTP/\S+\s+(\d{3})(?:\s|$)", lines[0]) if lines else None
+        if response:
+            status = int(response[1])
+            usage = None
+            for line in lines[1:]:
+                name, _, value = line.partition(b":")
+                if name.lower() == b"subscription-userinfo":
+                    usage = value
+    fields = {}
+    for part in (usage or b"").split(b";"):
+        key, _, value = part.strip().partition(b"=")
+        field = {b"upload": "uploadBytes", b"download": "downloadBytes",
+                 b"total": "totalBytes", b"expire": "expiresAt"}.get(key.strip().lower())
+        if not field or not re.fullmatch(rb"[0-9]{1,16}", value.strip()):
+            continue
+        number = int(value)
+        if field == "expiresAt":
+            if 0 < number <= 253402300799:
+                fields[field] = timestamp(number)
+        elif number <= (1 << 53) - 1:
+            fields[field] = number
+    return status, fields or None
+
+
+def read_metadata(path):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def cache_details(path):
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    record = read_metadata(path.with_name(path.name + ".metadata.json"))
+    if record.get("mtimeNs") != info.st_mtime_ns or not isinstance(record.get("lastSuccessAt"), str):
+        return {"lastSuccessAt": timestamp(info.st_mtime), "usage": None, "usageRecorded": False}
+    return {"lastSuccessAt": record["lastSuccessAt"], "usage": record.get("usage"),
+            "usageRecorded": record.get("usageRecorded") is True}
+
+
+def cache_download(source, destination, details):
+    atomic_copy(source, destination)
+    if details.get("lastSuccessAt"):
+        record = {**details, "mtimeNs": destination.stat().st_mtime_ns}
+        atomic_text(destination.with_name(destination.name + ".metadata.json"), json.dumps(record))
+
+
+def download(entry, target, *, timeout=60, size_limit=None, details=None):
     command = ["curl", "-fsSL", "--proto", "=http,https,file", "--proto-redir", "=http,https",
                "-m", str(timeout), "-A", "clash-verge/v2.0.0", "-o", str(target)]
     if size_limit:
         command.extend(["--max-filesize", str(size_limit)])
+    if details is not None:
+        command.extend(["--dump-header", "-"])
     command.extend(["--", entry["url"]])
-    for options in ([], ["--noproxy", "*"]):
-        result = subprocess.run([command[0], *options, *command[1:]], stderr=subprocess.DEVNULL)
+    issues = []
+    options = {"stdout": subprocess.PIPE} if details is not None else {}
+    for route in ([], ["--noproxy", "*"]):
+        result = subprocess.run([command[0], *route, *command[1:]], stderr=subprocess.DEVNULL, **options)
+        status, usage = usage_headers(result.stdout) if details is not None else (None, None)
         if result.returncode == 0:
             doc = load_source(target, entry["name"])
             if doc is not None:
+                if details is not None:
+                    details.update(lastSuccessAt=timestamp(), usage=usage, usageRecorded=True)
                 return doc
+            issues.append({"stage": "parse", "code": "invalid_source"})
+        elif details is not None:
+            code = {22: "http_error", 28: "timeout", 63: "too_large"}.get(result.returncode, "download_failed")
+            issue = {"stage": "download", "code": code}
+            if code == "http_error" and status is not None:
+                issue["status"] = status
+            issues.append(issue)
     target.unlink(missing_ok=True)
+    if details is not None:
+        priority = ("invalid_source", "too_large", "http_error", "timeout", "download_failed")
+        details["issue"] = min(issues, key=lambda issue: priority.index(issue["code"]))
     return None
 
 

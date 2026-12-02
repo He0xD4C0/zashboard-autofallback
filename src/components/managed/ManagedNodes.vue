@@ -15,48 +15,81 @@
       <input v-model.trim="query" type="search" class="input input-bordered w-full" />
     </label>
     <p v-if="!visibleNodes.length" class="text-sm opacity-70">{{ t('noData') }}</p>
-    <ul v-else class="node-grid grid gap-3">
+    <ul v-else class="node-grid grid gap-2">
       <li v-for="node in visibleNodes" :key="node.id" class="min-w-0">
-        <article class="node-card relative grid h-full grid-rows-[1fr_auto] rounded-box border">
+        <article
+          class="node-card relative rounded-md border"
+          :class="node.id === selectedId
+            ? 'proxy-active-card border-primary bg-primary text-primary-content'
+            : 'border-base-300 bg-base-100 text-base-content'"
+        >
           <button
             type="button"
-            class="node-select rounded-box px-3 pt-3 pb-2 text-start"
+            class="node-select flex size-full flex-col gap-0.5 rounded-[inherit] px-2 py-1.5 text-start"
+            :title="node.name"
             :aria-labelledby="headingId + '-' + node.id"
             :aria-describedby="headingId + '-status-' + node.id"
             :aria-pressed="node.id === selectedId"
             :aria-disabled="selectionUnavailable(node) || undefined"
             @click="select(node)"
           >
-            <span class="flex items-start justify-between gap-2">
-              <span :id="headingId + '-' + node.id" class="min-w-0 text-sm font-semibold wrap-anywhere">
+            <span class="flex w-full items-start gap-1">
+              <span
+                :id="headingId + '-' + node.id"
+                class="line-clamp-2 min-w-0 text-sm leading-4 font-semibold wrap-anywhere"
+              >
                 {{ node.name }}
               </span>
-              <CheckCircleIcon v-if="node.id === selectedId" class="size-5 shrink-0" aria-hidden="true" />
+              <CheckCircleIcon
+                v-if="node.id === state.activeId"
+                class="size-3.5 shrink-0"
+                :title="t('managedActiveNode')"
+                aria-hidden="true"
+              />
+              <StarIcon
+                v-if="node.id === state.preferredId"
+                class="size-3.5 shrink-0"
+                :title="t('managedPreferredNode')"
+                aria-hidden="true"
+              />
             </span>
-            <span :id="headingId + '-status-' + node.id" class="mt-2 block text-xs">
-              <span :class="statusClass(node.health)">{{ t(statusLabels[node.health]) }}</span>
-              <span v-if="node.id === state.activeId"> · {{ t('managedActiveNode') }}</span>
-              <span v-if="node.id === state.preferredId"> · {{ t('managedPreferredNode') }}</span>
-              <span
-                v-if="node.latencyMs !== null || node.score !== null || node.lastChecked"
-                class="mt-1 flex flex-wrap gap-x-2 gap-y-1 opacity-80"
-              >
-                <span v-if="node.latencyMs !== null">{{ t('latency') }} {{ node.latencyMs }} ms</span>
-                <span v-if="node.score !== null">{{ t('managedNodeScore', { score: node.score }) }}</span>
-                <time v-if="node.lastChecked" :datetime="node.lastChecked">{{ date(node.lastChecked) }}</time>
+            <span :id="headingId + '-status-' + node.id" class="flex min-h-0 grow flex-col gap-0.5">
+              <span class="my-auto flex flex-wrap items-baseline gap-x-1.5 text-xs leading-3.5">
+                <span class="inline-flex items-center gap-1">
+                  <span class="size-1.5 shrink-0 rounded-full" :class="statusDots[node.health]" aria-hidden="true" />
+                  {{ t(statusLabels[node.health]) }}
+                </span>
+                <span v-if="node.id === state.activeId" class="sr-only">{{ t('managedActiveNode') }}</span>
+                <span v-if="node.id === state.preferredId" class="sr-only">{{ t('managedPreferredNode') }}</span>
+                <span v-if="node.latencyMs !== null" class="whitespace-nowrap">
+                  <span class="sr-only">{{ t('latency') }} </span>{{ node.latencyMs }} ms
+                </span>
+                <span v-if="node.score !== null" class="whitespace-nowrap">{{ t('managedNodeScore', { score: node.score }) }}</span>
               </span>
+              <time
+                v-if="node.lastChecked"
+                class="node-checked"
+                :datetime="node.lastChecked"
+                :title="formatChecked(node.lastChecked, fullDate)"
+              >
+                <span aria-hidden="true">{{ formatChecked(node.lastChecked, shortDate) }}</span>
+                <span class="sr-only">{{ formatChecked(node.lastChecked, fullDate) }}</span>
+              </time>
             </span>
           </button>
-          <footer class="flex justify-end px-2 pb-2">
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm relative z-1 min-h-11"
-              :disabled="disabled"
-              @click="emit('change', { action: 'probe', id: node.id })"
-            >
-              {{ t('managedTestNode') }}<span class="sr-only"> {{ node.name }}</span>
-            </button>
-          </footer>
+          <button
+            type="button"
+            class="node-test bg-base-200 text-base-content inline-flex items-center justify-center gap-0.5 rounded-full px-1.5 text-xs font-medium enabled:cursor-pointer enabled:hover:shadow-sm"
+            :aria-label="t('managedTestNode') + ' ' + node.name"
+            :aria-busy="testingId === node.id || undefined"
+            :title="t('managedTestNode') + ' ' + node.name"
+            :disabled="disabled"
+            @click="emit('change', { action: 'probe', id: node.id })"
+          >
+            <span v-if="testingId === node.id" class="loading loading-dots size-3" aria-hidden="true" />
+            <BoltIcon v-else class="size-3" aria-hidden="true" />
+            {{ t('managedTestNodeShort') }}
+          </button>
         </article>
       </li>
     </ul>
@@ -64,14 +97,16 @@
 </template>
 
 <script setup lang="ts">
+import { copySorted } from '@/helper/array'
 import type { ManagedNode, ManagedNodeChange, ManagedNodesState } from '@/types/managed-panel'
-import { CheckCircleIcon } from '@heroicons/vue/24/outline'
+import { BoltIcon, CheckCircleIcon, StarIcon } from '@heroicons/vue/24/outline'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{
   state: ManagedNodesState
   disabled: boolean
+  testingId?: string
   disconnectOnSelect?: boolean
 }>()
 const emit = defineEmits<{ change: [request: ManagedNodeChange] }>()
@@ -81,9 +116,18 @@ const query = ref('')
 const selectedId = computed(() =>
   (props.state.autoFallback ? null : props.state.preferredId) ?? props.state.activeId,
 )
+const rankedNodes = computed(() =>
+  copySorted(props.state.nodes, (first, second) => {
+    if (first.score === second.score) return 0
+    if (first.score === null) return 1
+    if (second.score === null) return -1
+    return second.score - first.score
+  }),
+)
 const visibleNodes = computed(() => {
   const filter = query.value.toLocaleLowerCase()
-  return filter ? props.state.nodes.filter((node) => node.name.toLocaleLowerCase().includes(filter)) : props.state.nodes
+  const nodes = rankedNodes.value
+  return filter ? nodes.filter((node) => node.name.toLocaleLowerCase().includes(filter)) : nodes
 })
 const statusLabels = {
   unknown: 'diagnosticMissing',
@@ -92,8 +136,11 @@ const statusLabels = {
   unhealthy: 'managedNodeUnhealthy',
 }
 
-function statusClass(status: ManagedNode['health']) {
-  return { 'text-success': status === 'healthy', 'text-warning': status === 'degraded', 'text-error': status === 'unhealthy' }
+const statusDots = {
+  healthy: 'bg-success',
+  degraded: 'bg-warning',
+  unhealthy: 'bg-error',
+  unknown: 'bg-current opacity-50',
 }
 
 function selectionUnavailable(node: ManagedNode) {
@@ -111,33 +158,54 @@ function nodeName(id: string | null) {
   return props.state.nodes.find((node) => node.id === id)?.name ?? '—'
 }
 
-function date(timestamp: string) {
-  const value = new Date(timestamp)
-  return Number.isNaN(value.valueOf()) ? timestamp : value.toLocaleString(locale.value)
-}
+const shortDate = computed(() => new Intl.DateTimeFormat(locale.value, {
+  month: 'numeric',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+}))
+const fullDate = computed(() => new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeStyle: 'medium' }))
 
+function formatChecked(timestamp: string, format: Intl.DateTimeFormat) {
+  const value = new Date(timestamp)
+  return Number.isNaN(value.valueOf()) ? timestamp : format.format(value)
+}
 </script>
 
 <style scoped>
 .node-grid {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  grid-template-columns: repeat(auto-fill, min(100%, 11rem));
 }
 
 .node-card {
-  background: var(--color-base-100);
-  border-color: var(--color-base-300);
+  block-size: 6rem;
 }
 
-.node-card:has(.node-select[aria-pressed='true']) {
-  border-color: var(--color-primary);
-  background: color-mix(in oklab, var(--color-base-100) 92%, var(--color-primary));
+.node-checked {
+  margin-inline-end: 2.75rem;
+  font-size: 0.75rem;
+  line-height: 1.5rem;
+  opacity: 0.8;
 }
 
-.node-select::after {
+.node-test {
   position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  content: '';
+  inset-block-end: 0.25rem;
+  inset-inline-end: 0.25rem;
+  min-inline-size: 2.75rem;
+  min-block-size: 1.5rem;
+}
+
+@media (pointer: coarse) {
+  .node-test::after {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: -0.25rem;
+    block-size: 2.75rem;
+    content: '';
+  }
 }
 
 .node-select:not([aria-disabled='true']) {
@@ -145,21 +213,17 @@ function date(timestamp: string) {
 }
 
 .node-select:focus-visible {
-  outline: none;
-}
-
-.node-select:focus-visible::after {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
 
 @media (hover: hover) {
-  .node-select:not([aria-disabled='true']):hover::after {
+  .node-select:not([aria-disabled='true']):hover {
     box-shadow: inset 0 0 0 1px var(--color-base-content);
   }
 }
 
-.node-select:not([aria-disabled='true']):active::after {
+.node-select:not([aria-disabled='true']):active {
   box-shadow: inset 0 0 0 2px var(--color-base-content);
 }
 </style>

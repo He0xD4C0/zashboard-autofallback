@@ -60,14 +60,25 @@
       <ul v-if="group.sources.length" class="divide-y divide-base-300">
         <li v-for="(source, sourceIndex) in group.sources" :key="source.id"
           class="flex flex-wrap items-center justify-between gap-2 py-2">
-          <div class="min-w-0">
+          <div class="min-w-0 space-y-1">
             <p class="break-words text-sm font-medium">{{ source.name }}</p>
             <p class="break-all text-xs opacity-70">
               {{ source.host }} · {{ t(source.enabled ? 'managedSubscriptionEnabled' : 'managedSubscriptionDisabled') }}
-              <span v-if="source.cached"> · {{ t('managedSourceCached') }}</span>
+              <span v-if="source.cached"> · {{ t(isRules ? 'managedSourceCached' : 'managedSubPreviewDownloadCache') }}</span>
               <span v-if="source.behavior && source.format"> · {{ source.behavior }} / {{ source.format }}</span>
             </p>
-            <p v-if="source.lastError" class="break-all text-xs text-error">{{ source.lastError }}</p>
+            <ManagedSubscriptionDetails
+              v-if="!isRules"
+              :usage="source.subscriptionMetadata?.usage"
+              :usage-recorded="source.subscriptionMetadata?.usageRecorded"
+              :downloaded-at="source.subscriptionMetadata?.lastSuccessAt"
+              :last-preview="source.subscriptionMetadata?.lastPreview"
+              :attempt="source.subscriptionMetadata?.lastAttempt"
+              show-usage
+            />
+            <p v-if="source.lastError" class="break-all text-xs text-error">
+              {{ isRules ? source.lastError : t('managedSubPreviewRefreshFailed') }}
+            </p>
           </div>
           <div class="flex flex-wrap gap-1">
             <button type="button" class="btn btn-ghost btn-xs" :disabled="disabled || sourceIndex === 0"
@@ -77,8 +88,9 @@
               :disabled="disabled || sourceIndex === group.sources.length - 1"
               :aria-label="t('managedMoveDown', { name: source.name })"
               @click="moveSource(group, source, sourceIndex + 1)">↓</button>
-            <button v-if="!isRules" type="button" class="btn btn-xs" :disabled="previewBusy || disabled"
-              @click="emit('preview', { action: 'preview', groupId: group.id, id: source.id, name: source.name })">
+            <button v-if="!isRules" type="button" class="btn btn-xs" :disabled="disabled"
+              :aria-disabled="previewBusy || undefined"
+              @click="!previewBusy && emit('preview', { action: 'preview', groupId: group.id, id: source.id, name: source.name })">
               {{ t('managedSubscriptionTestNodes') }}
             </button>
             <button type="button" class="btn btn-xs" :disabled="disabled" @click="editSource(group, source)">
@@ -131,7 +143,8 @@
           <input v-model="sourceDraft.enabled" type="checkbox" class="checkbox checkbox-sm" />
           {{ t('managedSubscriptionEnabled') }}
         </label>
-        <button v-if="!isRules" type="button" class="btn btn-ghost btn-sm" :disabled="previewBusy || disabled"
+        <button v-if="!isRules" type="button" class="btn btn-ghost btn-sm" :disabled="disabled"
+          :aria-disabled="previewBusy || undefined"
           @click="previewDraft">{{ t('managedSubscriptionPreviewLink') }}</button>
         <button type="submit" class="btn btn-sm" :disabled="disabled">{{ t('save') }}</button>
         <button type="button" class="btn btn-ghost btn-sm" @click="sourceDraft = null">{{ t('cancel') }}</button>
@@ -142,6 +155,7 @@
 
 <script setup lang="ts">
 import { copySorted } from '@/helper/array'
+import ManagedSubscriptionDetails from '@/components/managed/ManagedSubscriptionDetails.vue'
 import type {
   ManagedPreview,
   ManagedSource,
@@ -242,6 +256,7 @@ function moveToGroup(event: Event, group: ManagedSourceGroup, source: ManagedSou
 }
 
 function previewDraft(event: MouseEvent) {
+  if (props.previewBusy) return
   const draft = sourceDraft.value
   if (!draft || !(event.currentTarget as HTMLButtonElement).form?.reportValidity()) return
   const { groupId, id, name, url } = draft

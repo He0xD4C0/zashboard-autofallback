@@ -212,6 +212,14 @@ class NodeHealth:
         recent = self._samples(node)
         return recent[-1] if recent and 0 <= now - recent[-1].at <= self.freshness_seconds else None
 
+    def failure_since(self, node):
+        start = None
+        for sample in reversed(self._samples(node)):
+            if not sample.probe_available or sample.delay_ms is not None:
+                break
+            start = sample.at
+        return start
+
     def to_dict(self, pool=None):
         """Serialize measurements without credentials. Supplying a pool prunes old revisions."""
         matching = None if pool is None else {node.id: node.revision for node in pool}

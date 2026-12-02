@@ -148,7 +148,8 @@ class ControlPlaneTests(unittest.TestCase):
             return 900, [(active, 1200, True), (backup, 250, True)]
 
         with (patch.object(self.panel, "_probe", side_effect=probe),
-              patch.object(self.panel, "switch") as switch):
+              patch.object(self.panel, "switch") as switch,
+              patch.object(managed_nodes, "probe_node", return_value=250)):
             self.assertEqual(self.panel.health_check("fake-binary", lambda: enabled), "sustained-degradation")
         switch.assert_called_once_with("fake-binary", backup)
 
@@ -170,6 +171,34 @@ class ControlPlaneTests(unittest.TestCase):
         self.assertEqual(self.main_path.read_bytes(), previous)
         self.assertEqual(self.open_panel().state["activeId"], active.id)
         self.assertFalse(self.panel.journal.exists())
+
+    def test_failed_patrol_switch_persists_attempt_and_sanitizes_the_error(self):
+        active = self.migrate()
+        backup = next(node for node in self.panel.pool() if node.id != active.id)
+        previous = self.main_path.read_bytes()
+        for now in (300, 600):
+            self.panel.health.observe(active, None, now=now)
+            self.panel.health.observe(backup, 35, now=now)
+        results = (900, [(active, None, True), (backup, 35, True)])
+        with (patch.object(self.panel, "_probe", return_value=results),
+              patch.object(control_plane.reload, "reload", return_value=0) as reload,
+              patch.object(self.panel, "_verify_live", side_effect=RuntimeError("private-token")),
+              patch.object(managed_nodes, "probe_node") as confirm):
+            with self.assertRaisesRegex(RuntimeError, "^Mihomo could not activate the candidate exit$"):
+                self.panel.health_check("fake-binary", lambda: False)
+        self.assertEqual(reload.call_count, 2)
+        confirm.assert_not_called()
+        self.assertEqual(self.main_path.read_bytes(), previous)
+        self.assertEqual(self.open_panel().state["activeId"], active.id)
+        row, = self.panel._patrol_history()
+        self.assertEqual(row["action"], "switch-failed")
+        self.assertEqual((row["candidates"], row["ok"], row["unmeasured"]), (2, 1, 0))
+        self.assertEqual((row["previous"], row["attempted"]), (active.name, backup.name))
+        self.assertEqual(row["reason"], "hard-failure")
+        self.assertEqual(row["failedAt"], subscriptions.timestamp(300))
+        self.assertTrue(row["attemptedAt"])
+        self.assertFalse({"selected", "switchedAt", "confirmedAt"} & row.keys())
+        self.assertNotIn("private-token", self.panel.patrol_path.read_text())
 
     def test_failed_rule_only_publication_rolls_back_even_with_unchanged_node_state(self):
         self.migrate()

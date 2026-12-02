@@ -52,7 +52,7 @@
               v-if="index === 0 || visibleResults[index - 1]?.category.key !== result.category.key"
               class="text-base-content/45 px-3 pt-2 pb-1 text-xs font-medium"
             >
-              {{ $t(SETTINGS_MENU_LABELS[result.category.key]) }}
+              {{ $t(categoryLabel(result.category.key)) }}
             </div>
             <button
               :id="optionId(index)"
@@ -135,6 +135,8 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const categoryLabel = (key: SETTINGS_MENU_KEY) =>
+  key === SETTINGS_MENU_KEY.backend ? 'networkSettings' : SETTINGS_MENU_LABELS[key]
 const query = ref('')
 const focused = ref(false)
 const activeIndex = ref(-1)
@@ -156,7 +158,7 @@ const matches = computed<SearchResult[]>(() => {
           t(entry.label),
           t(item.label),
           t(item.section),
-          t(SETTINGS_MENU_LABELS[category.key]),
+          t(categoryLabel(category.key)),
           ...(item.keywords ?? []),
         ]
           .join(' ')

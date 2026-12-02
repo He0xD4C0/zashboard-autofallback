@@ -73,6 +73,29 @@ def safe_ip(value):
         return None
 
 
+def patrol_events(path):
+    rounds = read_json(path).get("rounds")
+    if not isinstance(rounds, list):
+        return []
+    events = []
+    for row in rounds:
+        if not isinstance(row, dict) or type(row.get("candidates")) is not int:
+            continue
+        item = {"at": timestamp(row.get("at")), "status": "summary", "scope": "candidates",
+                **{key: row[key] for key in ("candidates", "ok", "unmeasured") if type(row.get(key)) is int}}
+        action, reason = row.get("action"), row.get("reason")
+        if action in ("switched", "switch-failed"):
+            item.update(action=action, previous=safe_label(row.get("previous")), failedAt=timestamp(row.get("failedAt")),
+                        reason=reason if reason in ("no-active-node", "hard-failure", "sustained-degradation") else None)
+        if action == "switched":
+            item.update(selected=safe_label(row.get("selected")), switchedAt=timestamp(row.get("switchedAt")),
+                        confirmedAt=timestamp(row.get("confirmedAt")))
+        elif action == "switch-failed":
+            item.update(attempted=safe_label(row.get("attempted")), attemptedAt=timestamp(row.get("attemptedAt")))
+        events.append(item)
+    return events
+
+
 def number(value):
     return value if type(value) in (int, float) and math.isfinite(value) else None
 
@@ -124,10 +147,14 @@ def main():
         refresh = read_json(path).get("refresh")
         if len(sys.argv) > 1:
             refresh = {"status": sys.argv[1], "at": datetime.now(timezone.utc).isoformat()}
+        events = read_events(Path(os.environ.get("RUN_LOG", data / "run.log")))
+        if os.environ.get("PANEL_MANAGED_SINGLE_NODE") == "1":
+            events.extend(patrol_events(data / "panel" / "patrol.json"))
+            events.sort(key=lambda item: datetime.fromisoformat(item["at"]).timestamp() if item.get("at") else 0, reverse=True)
         snapshot = make_snapshot(
             read_json(Path(os.environ.get("MIHOMO_SCORES", artifacts / "scores.json"))),
             read_json(Path(os.environ.get("MIHOMO_PURITY", artifacts / "purity.json"))),
-            read_events(Path(os.environ.get("RUN_LOG", data / "run.log"))),
+            events[:14],
             refresh,
         )
         atomic_text(path, json.dumps(snapshot, ensure_ascii=False, allow_nan=False))

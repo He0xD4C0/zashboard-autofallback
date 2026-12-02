@@ -7,7 +7,7 @@
       class="grid gap-3 md:max-h-128 md:overflow-y-auto"
       :style="
         hasMultipleProvidersWithTraffic
-          ? `grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));`
+          ? `grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));`
           : 'grid-template-columns: 1fr;'
       "
     >

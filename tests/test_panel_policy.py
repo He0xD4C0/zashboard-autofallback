@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,10 +12,11 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener
 
-from panel import control_plane, manager, merge
+from panel import control_plane, managed_nodes, manager, merge
 
 
 EXIT_PATH = "/proxies/" + quote(merge.EXIT_GROUP, safe="")
+MIHOMO_TEST_BIN = os.environ.get("MIHOMO_TEST_BIN")
 
 
 class PanelPolicyTests(unittest.TestCase):
@@ -193,3 +195,94 @@ class PanelPolicyTests(unittest.TestCase):
             self.core.tick()
         worker.return_value.start.assert_called_once_with()
         self.assertEqual(self.core.next_watchdog, 1120)
+        self.assertEqual(self.core.snapshot()["activeProbe"], {"scope": "pool", "scheduled": True})
+
+    def test_invalid_node_probe_targets_do_not_start_any_job(self):
+        revision = self.enable_managed()
+        original_deadline = self.core.next_watchdog
+        for node_id in (None, "", False, 0, [], {}, "unknown"):
+            with self.subTest(node_id=node_id), self.assertRaises(HTTPError) as rejected:
+                self.request("/autofallback/nodes", "POST", {"action": "probe", "id": node_id, "revision": revision})
+            with rejected.exception as response:
+                self.assertEqual(response.code, 400)
+                self.assertEqual(json.load(response), {"error": "node not found"})
+        self.assertEqual(self.core.jobs, {})
+        self.assertEqual(self.core.next_watchdog, original_deadline)
+
+    @unittest.skipUnless(MIHOMO_TEST_BIN, "set MIHOMO_TEST_BIN to run against real Mihomo")
+    def test_node_probe_limits_real_mihomo_traffic_to_its_target(self):
+        revision = self.enable_managed()
+        self.core.state["current"] = "v1.19.33"
+        self.core.next_watchdog = 1234
+        probes = []
+
+        class HealthProxy(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_CONNECT(self):
+                if self.path != "probe.invalid:80":
+                    self.send_error(400)
+                    return
+                probes.append(self.server.node_name)
+                self.send_response_only(200)
+                self.end_headers()
+                self.connection.settimeout(2)
+                for _ in range(2):
+                    if not self.rfile.readline().startswith(b"HEAD /generate_204 "):
+                        return
+                    while self.rfile.readline() not in (b"\r\n", b""):
+                        pass
+                    # Mihomo records whole milliseconds; give the loopback fixture a measurable RTT.
+                    time.sleep(0.005)
+                    self.wfile.write(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+
+        proxies = []
+        for name in ("Active", "Standby"):
+            server = self.start_server(HealthProxy)
+            server.node_name = name
+            proxies.append({"name": name, "type": "http", "server": "127.0.0.1", "port": server.server_port})
+        pool = managed_nodes.build_pool([("fixture", proxies)])
+        active, standby = pool
+        self.core.managed.state.update(candidates=[node.to_dict() for node in pool], activeId=active.id)
+
+        def run_probe(expected_action, **target):
+            status, data = self.request("/autofallback/nodes", "POST", {
+                "action": "probe", "revision": revision, **target,
+            })
+            self.assertEqual(status, 202)
+            self.core.worker.join(timeout=20)
+            self.assertFalse(self.core.worker.is_alive())
+            job = self.request("/autofallback/core?job=" + data["job"])[1]["job"]
+            self.assertEqual((job["action"], job["status"]), (expected_action, "ok"), job)
+            return self.request("/autofallback/nodes")[1]["nodes"]
+
+        with (
+            patch.object(managed_nodes, "HEALTH_URL", "http://probe.invalid/generate_204"),
+            patch.object(manager.releases, "executable", return_value=MIHOMO_TEST_BIN),
+            patch.object(control_plane.merge, "_score_table", return_value={}),
+            patch.object(self.core, "wait_task", return_value=0) as task,
+            control_plane.score.scoring_kernel(
+                [active.name], "test", proxies=[active.proxy], binary=MIHOMO_TEST_BIN, listeners_enabled=False,
+            ) as (live_api, _),
+            patch.object(control_plane, "API", live_api),
+        ):
+            nodes = run_probe(manager.MANAGED_NODE_PROBE, id=standby.id)
+            self.assertEqual(set(probes), {"Standby"})
+            self.assertEqual([node["health"] for node in nodes], ["unknown", "healthy"])
+            self.assertIsNone(nodes[0]["lastChecked"])
+            self.assertEqual(self.core.next_watchdog, 1234)
+            task.assert_not_called()
+
+            probes.clear()
+            nodes = run_probe(manager.MANAGED_NODE_PROBE, id=active.id)
+            self.assertEqual(set(probes), {"Active"})
+            self.assertEqual([node["health"] for node in nodes], ["healthy", "healthy"])
+            self.assertEqual(self.core.next_watchdog, 1234)
+            task.assert_not_called()
+
+            probes.clear()
+            run_probe("managed-probe")
+            self.assertEqual(set(probes), {"Active", "Standby"})
+            self.assertNotEqual(self.core.next_watchdog, 1234)
+            task.assert_called_once_with("watchdog", MIHOMO_TEST_BIN)

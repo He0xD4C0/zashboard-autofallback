@@ -197,7 +197,7 @@
 <script setup lang="ts">
 import { isBackendAvailable } from '@/assembly/probe'
 import { startBackendSession } from '@/assembly/session'
-import { pageSettingsTarget, registerPageSettings } from '@/components/sidebar/PageSettings.vue'
+import { pageSettingsTarget, registerPageSettings, revealPageSettings } from '@/components/sidebar/PageSettings.vue'
 import SideBar from '@/components/sidebar/SideBar.vue'
 import WorkspaceMenuDialog from '@/components/sidebar/WorkspaceMenuDialog.vue'
 import { routeLabel, workspacePrimaryRoute } from '@/config/workspace-navigation'
@@ -213,7 +213,7 @@ import { isSidebarCollapsed } from '@/store/settings'
 import { activeBackend, activeUuid } from '@/store/setup'
 import { AdjustmentsHorizontalIcon, Bars3Icon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { useDocumentVisibility, useElementBounding, usePreferredReducedMotion } from '@vueuse/core'
-import { computed, provide, reactive, ref, useId, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, provide, reactive, ref, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 
@@ -254,6 +254,12 @@ const settingsDialogId = useId()
 const settingsDialog = useTemplateRef<HTMLDialogElement>('settingsDialog')
 const settingsAside = useTemplateRef<HTMLElement>('settingsAside')
 provide(pageSettingsTarget, useTemplateRef<HTMLElement>('settingsPane'))
+provide(revealPageSettings, async () => {
+  if (!isWideWorkspace.value) {
+    settingsOpen.value = true
+    await nextTick()
+  }
+})
 provide(registerPageSettings, (name) => {
   pageSettingsRoutes.set(name, (pageSettingsRoutes.get(name) ?? 0) + 1)
   return () => {
@@ -274,7 +280,9 @@ watch(
 )
 
 const opensOverviewSettings = computed(
-  () => route.name === ROUTE_NAME.diagnostics && route.hash === '#diagnostics-overview',
+  () =>
+    route.name === ROUTE_NAME.diagnostics &&
+    (route.hash === '#diagnostics-overview-settings' || route.hash === '#diagnostics-overview'),
 )
 
 watch(

@@ -51,12 +51,13 @@ import ZashboardSettings from '@/components/settings/general/ZashboardSettings.v
 import ProxiesSettings from '@/components/settings/proxies/ProxiesSettings.vue'
 import SettingsCustomizationDialog from '@/components/settings/SettingsCustomizationDialog.vue'
 import SettingsSearch from '@/components/settings/SettingsSearch.vue'
+import { revealPageSettings } from '@/components/sidebar/PageSettings.vue'
 import { routeLabel, settingsCategoryRoutes, workspacePrimaryRoute } from '@/config/workspace-navigation'
 import { SETTINGS_MENU_KEY } from '@/constant'
-import { isSettingHidden } from '@/helper/settings'
+import { isSettingHidden, isSettingRendered } from '@/helper/settings'
 import { isPWA } from '@/helper/utils'
 import { ChevronLeftIcon } from '@heroicons/vue/24/outline'
-import { computed, nextTick, onMounted, ref, watch, type Component } from 'vue'
+import { computed, inject, nextTick, onMounted, ref, watch, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -67,6 +68,7 @@ const props = withDefaults(defineProps<{ category?: SETTINGS_MENU_KEY }>(), {
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
+const showPageSettings = inject(revealPageSettings)
 const customizationOpen = ref(false)
 const pageName = computed(() => settingsCategoryRoutes[props.category])
 const parent = computed(() => {
@@ -86,6 +88,7 @@ async function revealSetting() {
   if (typeof setting !== 'string') return
   await nextTick()
   const target = document.getElementById(`setting-${setting}`)
+  if (target?.closest('.page-settings-content')) await showPageSettings?.()
   if (!target?.getClientRects().length) return
   target.scrollIntoView({ block: 'center' })
   target.focus({ preventScroll: true })
@@ -103,5 +106,13 @@ async function refreshPages() {
 }
 
 onMounted(revealSetting)
-watch(() => [props.category, route.query.setting], revealSetting, { flush: 'post' })
+watch(
+  [
+    () => props.category,
+    () => route.query.setting,
+    () => typeof route.query.setting === 'string' && isSettingRendered(route.query.setting),
+  ],
+  revealSetting,
+  { flush: 'post' },
+)
 </script>

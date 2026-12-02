@@ -1,7 +1,7 @@
 import { connectionAccessor } from '@/assembly/connections'
 import { proxyMap } from '@/assembly/proxies'
 import { workspaceNavigationGroups } from '@/config/workspace-navigation'
-import { NOT_CONNECTED, PROXY_CHAIN_DIRECTION, PROXY_TYPE, ROUTE_NAME } from '@/constant'
+import { NOT_CONNECTED, PROXY_CHAIN_DIRECTION, PROXY_TYPE } from '@/constant'
 import { showNotification } from '@/helper/notification'
 import { hiddenGroupMap } from '@/store/proxies'
 import {
@@ -10,7 +10,6 @@ import {
   lowLatency,
   mediumLatency,
   proxyChainDirection,
-  splitOverviewPage,
 } from '@/store/settings'
 import type { Connection } from '@/types'
 import { computed } from 'vue'
@@ -94,9 +93,7 @@ export const getColorForLatency = (latency: number) => {
 }
 
 export const renderRoutes = computed(() =>
-  workspaceNavigationGroups.flatMap(({ routes }) =>
-    routes.filter((name) => name !== ROUTE_NAME.overview || splitOverviewPage.value),
-  ),
+  workspaceNavigationGroups.flatMap(({ routes }) => routes),
 )
 
 export const applyCustomThemes = () => {

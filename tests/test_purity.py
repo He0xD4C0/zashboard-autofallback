@@ -177,6 +177,34 @@ class ScanConfigTest(unittest.TestCase):
 
 
 class DiagnosticsSnapshotTest(unittest.TestCase):
+    def test_patrol_export_distinguishes_failed_attempts_and_ignores_malformed_rounds(self):
+        with patch.object(sys, "path", [os.path.join(ROOT, "tools"), *sys.path]):
+            diagnostic = load("diagnostic_mod", os.path.join(ROOT, "tools", "diagnostics.py"))
+        stamp = "2026-11-20T10:00:00+08:00"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "patrol.json"
+            for rounds in (None, 4, "bad", {"round": "bad"}):
+                with self.subTest(rounds=rounds):
+                    path.write_text(json.dumps({"rounds": rounds}))
+                    self.assertEqual(diagnostic.patrol_events(path), [])
+            failed = {
+                "at": stamp, "action": "switch-failed", "candidates": 2, "ok": 1, "unmeasured": 0,
+                "previous": "Active", "attempted": "Backup  node", "attemptedAt": stamp,
+                "reason": "hard-failure", "failedAt": stamp, "switchedAt": stamp, "confirmedAt": stamp,
+                "selected": "False success", "detail": "private-token",
+            }
+            malformed = {**failed, "attempted": "https://example.invalid/?token=private-token", "reason": []}
+            path.write_text(json.dumps({"rounds": [None, failed, malformed]}))
+            attempt, filtered = diagnostic.patrol_events(path)
+        self.assertEqual(attempt, {
+            "at": stamp, "action": "switch-failed", "scope": "candidates", "status": "summary",
+            "candidates": 2, "ok": 1, "unmeasured": 0, "previous": "Active", "attempted": "Backup node",
+            "attemptedAt": stamp, "reason": "hard-failure", "failedAt": stamp,
+        })
+        self.assertEqual(filtered["attempted"], "")
+        self.assertIsNone(filtered["reason"])
+        self.assertNotIn("private-token", json.dumps([attempt, filtered]))
+
     def test_publish_scores_without_raw_log_details_or_controller_secrets(self):
         with patch.object(sys, "path", [os.path.join(ROOT, "tools"), *sys.path]):
             diagnostic = load("diagnostic_mod", os.path.join(ROOT, "tools", "diagnostics.py"))

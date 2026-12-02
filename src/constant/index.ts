@@ -9,7 +9,6 @@ import {
   ListBulletIcon,
   ServerStackIcon,
   SignalIcon,
-  Squares2X2Icon,
   SwatchIcon,
 } from '@heroicons/vue/24/outline'
 
@@ -249,7 +248,6 @@ export enum TUN_STACK {
 }
 
 export enum ROUTE_NAME {
-  overview = 'overview',
   proxies = 'proxies',
   exits = 'exits',
   connections = 'connections',
@@ -267,7 +265,6 @@ export enum ROUTE_NAME {
 }
 
 export const ROUTE_ICON_MAP = {
-  [ROUTE_NAME.overview]: Squares2X2Icon,
   [ROUTE_NAME.proxies]: GlobeAltIcon,
   [ROUTE_NAME.exits]: ArrowRightCircleIcon,
   [ROUTE_NAME.connections]: ArrowsRightLeftIcon,

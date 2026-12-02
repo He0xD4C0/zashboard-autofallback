@@ -4,22 +4,42 @@ import io
 import json
 import os
 import stat
+import subprocess
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from contextlib import redirect_stdout
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
 import yaml
 
-from panel import jobs, manager, merge, subscription_preview, subscriptions
+from panel import control_plane, jobs, managed_store, manager, merge, subscription_preview, subscriptions
 
 
 class SubscriptionVolumeTests(unittest.TestCase):
+    def test_preview_timeout_is_not_reported_as_unreachable_nodes(self):
+        entry = {"name": "example", "url": "https://example.test/sub?token=private"}
+        with patch.object(subscriptions.subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 28, stdout=b"")):
+            with self.assertRaises(subscription_preview.PreviewError) as failed:
+                subscription_preview.preview(entry, None, "mihomo")
+        error = failed.exception
+        self.assertEqual(error.http_status, 504)
+        self.assertEqual(error.response["issue"], {"stage": "download", "code": "timeout"})
+        self.assertNotIn("nodes", error.response)
+        self.assertNotIn("private", json.dumps(error.response))
+
+    def test_usage_headers_are_taken_from_the_final_http_response(self):
+        status, usage = subscriptions.usage_headers(
+            b"HTTP/1.1 302 Found\r\nSubscription-Userinfo: expire=2000000000\r\n\r\n"
+            b"HTTP/2 200\r\nsUbScRiPtIoN-uSeRiNfO: upload=-1; download=0; expire=0; total=36028797018963968\r\n\r\n"
+        )
+        self.assertEqual((status, usage), (200, {"downloadBytes": 0}))
+
     def test_preview_only_resolves_safe_dialer_dependencies(self):
         aliases = {"first": "preview-0", "second": "preview-1"}
         proxies = [{"name": name, "dialer-proxy": dialer} for name, dialer in (
@@ -42,10 +62,12 @@ class SubscriptionVolumeTests(unittest.TestCase):
             with (patch.object(subscriptions, "download", return_value=None),
                   patch.object(subscription_preview, "test_nodes", return_value={"preview-node-0": 123}) as test):
                 result = subscription_preview.preview(entry, saved, "mihomo")
-            self.assertEqual(result, {"name": "example", "source": "cache", "nodes": [
+            self.assertEqual((result["name"], result["source"]), ("example", "cache"))
+            self.assertFalse(result["usageRecorded"])
+            self.assertEqual(result["nodes"], [
                 {"name": "节点 / 01", "type": "http", "delayMs": 123},
                 {"name": "节点 / 01", "type": "socks5", "delayMs": None},
-            ]})
+            ])
             self.assertEqual(test.call_args.args[-1][1]["dialer-proxy"], "preview-node-0")
 
     def test_disabled_source_keeps_the_last_download_without_contributing_nodes(self):
@@ -129,6 +151,129 @@ class SubscriptionVolumeTests(unittest.TestCase):
 
 
 class SubscriptionApiTests(unittest.TestCase):
+    def test_preview_keeps_usage_downloads_results_and_latest_attempt_separate(self):
+        fixture_token = "fixture-subscription-secret"
+        replies = {"status": 503, "body": "unavailable", "usage": None}
+
+        class SourceHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                self.send_response(replies["status"])
+                if replies["usage"]:
+                    self.send_header("Subscription-Userinfo", replies["usage"])
+                self.end_headers()
+                self.wfile.write(replies["body"].encode())
+
+        with (tempfile.TemporaryDirectory() as tmp,
+              ThreadingHTTPServer(("127.0.0.1", 0), SourceHandler) as source_server,
+              ThreadingHTTPServer(("127.0.0.1", 0), manager.Handler) as server):
+            root = Path(tmp)
+            with (
+                patch.multiple(manager, DATA=root, RUNTIME=root),
+                patch.object(control_plane, "DATA", root),
+                patch.object(control_plane.rulesets, "editable_document", return_value={}),
+                patch.dict(os.environ, {"MIHOMO_SECRET": "test", "PANEL_MANAGED_SINGLE_NODE": "1"}),
+            ):
+                server.core = manager.CoreManager()
+            server.core.state["current"] = "v1.19.33"
+            for app in (source_server, server):
+                threading.Thread(target=app.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+            url = f"http://127.0.0.1:{server.server_port}/autofallback/subscriptions"
+            link = f"http://127.0.0.1:{source_server.server_port}/sub?token={fixture_token}"
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def request(body=None):
+                req = urllib.request.Request(url, headers={
+                    "Content-Type": "application/json", "Authorization": "Bearer test",
+                }, data=json.dumps(body).encode() if body else None)
+                try:
+                    response = opener.open(req, timeout=15)
+                except urllib.error.HTTPError as exc:
+                    response = exc
+                with response:
+                    result = json.load(response)
+                    self.assertNotIn(fixture_token, json.dumps(result))
+                    return response.status, result
+
+            def current():
+                return request()[1]["subscriptions"][0]
+
+            try:
+                group_id = managed_store.DEFAULT_GROUP
+                self.assertEqual(request({"action": "save-source", "groupId": group_id, "revision": 1,
+                                          "name": "Fixture", "enabled": True, "url": link})[0], 200)
+                source_id = current()["id"]
+                preview = {"action": "preview", "groupId": group_id, "id": source_id, "revision": 2}
+                empty = current()["subscriptionMetadata"]
+                self.assertEqual(empty, {"lastAttempt": None, "lastPreview": None, "lastSuccessAt": None,
+                                         "usage": None, "usageRecorded": False})
+
+                status, failed = request(preview)
+                issue = {"stage": "download", "code": "http_error", "status": 503}
+                self.assertEqual((status, failed["issue"]), (502, issue))
+                self.assertFalse(current()["cached"])
+                self.assertEqual(current()["subscriptionMetadata"]["lastAttempt"], {
+                    "status": "error", "issue": issue, "checkedAt": failed["checkedAt"], "elapsedMs": failed["elapsedMs"],
+                })
+
+                replies.update(status=200, body="proxies: [{name: fixture, type: reject}]",
+                               usage=f"Upload=10; download=20; TOTAL=100; expire=2000000000; token={fixture_token}")
+                with patch.object(subscription_preview, "test_nodes", return_value={"preview-node-0": 15}):
+                    status, success = request(preview)
+                self.assertEqual((status, success["source"]), (200, "fresh"))
+                usage = {"uploadBytes": 10, "downloadBytes": 20, "totalBytes": 100,
+                         "expiresAt": "2033-05-18T03:33:20+00:00"}
+                self.assertEqual(success["usage"], usage)
+                metadata = current()["subscriptionMetadata"]
+                self.assertEqual(metadata["lastSuccessAt"], success["sourceCheckedAt"])
+                self.assertEqual(metadata["usage"], usage)
+                self.assertTrue(metadata["usageRecorded"])
+                self.assertEqual(metadata["lastPreview"]["reachable"], 1)
+                self.assertEqual(metadata["lastAttempt"]["status"], "ok")
+                self.assertTrue(current()["cached"])
+                self.assertFalse(managed_store.source_cache(
+                    server.core.managed.cache, server.core.managed.state["draft"]["subscriptions"][0]["sources"][0],
+                ).exists(), "preview cannot populate the published configuration's source cache")
+
+                replies.update(body="<html>invalid response</html>", usage=None)
+                with patch.object(subscription_preview, "test_nodes", return_value={"preview-node-0": 19}):
+                    status, cached = request(preview)
+                self.assertEqual((status, cached["source"], cached["usage"]), (200, "cache", usage))
+                self.assertEqual(cached["warning"], {"stage": "parse", "code": "invalid_source"})
+                self.assertEqual(cached["sourceCheckedAt"], success["sourceCheckedAt"])
+                self.assertEqual(current()["subscriptionMetadata"]["lastAttempt"]["source"], "cache")
+
+                replies.update(body="proxies: [{name: fixture, type: reject}]")
+                with patch.object(subscription_preview, "test_nodes",
+                                  side_effect=subscription_preview.PreviewError("probe", "probe_unavailable")):
+                    status, failed = request(preview)
+                self.assertEqual(status, 502)
+                self.assertEqual(failed["issue"], {"stage": "probe", "code": "probe_unavailable"})
+                self.assertEqual(failed["lastResult"], cached)
+                latest = current()["subscriptionMetadata"]
+                self.assertEqual(latest["lastAttempt"]["checkedAt"], failed["checkedAt"])
+                self.assertEqual(latest["lastPreview"]["checkedAt"], cached["checkedAt"])
+                self.assertIsNone(latest["usage"], "valid fetch with no usage headers replaces previous usage")
+                self.assertTrue(latest["usageRecorded"])
+                self.assertTrue(current()["cached"])
+
+                replies.update(status=503)
+                status, failed = request({**preview, "url": f"{link}&draft=true", "name": "Draft"})
+                self.assertEqual(status, 502)
+                self.assertNotIn("lastResult", failed)
+                self.assertEqual(current()["subscriptionMetadata"], latest, "a draft preview cannot overwrite saved history")
+
+                self.assertEqual(request({"action": "save-source", "groupId": group_id, "id": source_id,
+                                          "revision": 2, "name": "Fixture", "enabled": True,
+                                          "url": f"{link}&rotated=true"})[0], 200)
+                self.assertFalse(current()["cached"])
+                self.assertEqual(current()["subscriptionMetadata"], empty)
+            finally:
+                for app in (source_server, server):
+                    app.shutdown()
+
     def test_authorized_mutation_persists_secret_without_returning_it(self):
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), manager.Handler) as server:
             root = Path(tmp)

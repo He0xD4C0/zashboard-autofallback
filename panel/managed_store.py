@@ -4,7 +4,7 @@ import hashlib
 import json
 import secrets
 
-from panel import rulesets, subscriptions
+from panel import rulesets, subscription_preview, subscriptions
 from tools.rules import atomic_text
 
 
@@ -167,18 +167,26 @@ def source_cache(root, source):
     return root / f"{source['id']}-{version}"
 
 
+def subscription_cache(base, legacy_cache, source):
+    if not base.is_file() and source.get("legacyName"):
+        return legacy_cache / subscriptions.cache_key({**source, "name": source["legacyName"]})
+    return base
+
+
 def listing(state, kind, cache, legacy_cache):
     snapshots = []
     for position, group in enumerate(state["draft"][kind]):
         sources = []
         for index, source in enumerate(group["sources"]):
             host = subscriptions.checked_url(source["url"], allow_file=True).hostname or "file"
-            cached = source_cache(cache, source).is_file()
-            if not cached and source.get("legacyName"):
-                cached = (legacy_cache / subscriptions.cache_key({**source, "name": source["legacyName"]})).is_file()
-            sources.append({key: source[key] for key in ("id", "name", "enabled", "behavior", "format") if key in source}
-                           | {"position": index, "host": host, "cached": cached,
-                              "lastError": state["lastErrors"].get(source["id"])})
+            base = source_cache(cache, source)
+            item = {key: source[key] for key in ("id", "name", "enabled", "behavior", "format") if key in source}
+            item.update(position=index, host=host, cached=base.is_file(),
+                        lastError=state["lastErrors"].get(source["id"]))
+            if kind == "subscriptions":
+                metadata = subscription_preview.metadata(base, subscription_cache(base, legacy_cache, source))
+                item.update(subscriptionMetadata=metadata, cached=metadata["lastSuccessAt"] is not None)
+            sources.append(item)
         snapshots.append({**group, "position": position, "sources": sources})
     result = {**revision_fields(state), "groups": snapshots}
     if kind == "rules":

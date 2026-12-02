@@ -48,47 +48,49 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
       {
         key: `${SETTINGS_MENU_KEY.backend}.upgradeCore`,
         label: 'upgradeCore',
-        section: 'settingsSectionCoreOperations',
+        section: 'shellPageSettings',
       },
       {
         key: `${SETTINGS_MENU_KEY.backend}.restartCore`,
         label: 'restartCore',
-        section: 'settingsSectionCoreOperations',
+        section: 'shellPageSettings',
       },
       {
         key: `${SETTINGS_MENU_KEY.backend}.reloadConfigs`,
         label: 'reloadConfigs',
-        section: 'settingsSectionCoreOperations',
+        section: 'shellPageSettings',
       },
       {
         key: `${SETTINGS_MENU_KEY.backend}.updateConfigs`,
         label: 'updateConfigs',
-        section: 'settingsSectionCoreOperations',
+        section: 'shellPageSettings',
       },
       {
         key: `${SETTINGS_MENU_KEY.backend}.updateGeoDatabase`,
         label: 'updateGeoDatabase',
-        section: 'settingsSectionCoreOperations',
+        section: 'shellPageSettings',
       },
       {
         key: `${SETTINGS_MENU_KEY.backend}.flushDNSCache`,
         label: 'flushDNSCache',
-        section: 'settingsSectionCoreOperations',
+        section: 'shellPageSettings',
+        keywords: ['dns', 'clear dns cache', '清空dns缓存', '清除dns缓存'],
       },
       {
         key: `${SETTINGS_MENU_KEY.backend}.flushFakeIP`,
         label: 'flushFakeIP',
-        section: 'settingsSectionCoreOperations',
+        section: 'shellPageSettings',
+        keywords: ['fake ip', 'fake-ip', 'fakeip'],
       },
       {
         key: `${SETTINGS_MENU_KEY.backend}.flushSmartWeights`,
         label: 'flushSmartWeights',
-        section: 'settingsSectionCoreOperations',
+        section: 'shellPageSettings',
       },
       {
         key: `${SETTINGS_MENU_KEY.backend}.daeConfigSources`,
         label: 'daeConfigSources',
-        section: 'settingsSectionCoreOperations',
+        section: 'shellPageSettings',
         keywords: ['dae', 'config'],
       },
       {

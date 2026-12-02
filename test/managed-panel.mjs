@@ -14,7 +14,16 @@ let revision = 1
 let activeRevision = 1
 let rules = []
 let conflict = true
-const subscriptions = [{ id: 'initial', name: 'Initial', enabled: true, position: 0, sources: [] }]
+const subscriptions = [{
+  id: 'initial', name: 'Initial', enabled: true, position: 0,
+  sources: [{
+    id: 'legacy', name: 'Legacy download', host: 'legacy.invalid', enabled: true, position: 0, cached: true,
+    subscriptionMetadata: { lastSuccessAt: '2026-11-30T00:00:00Z', usage: null, usageRecorded: false },
+  }],
+}]
+let savedPreviewCount = 0
+let lastPreviewResult
+const previewUsage = { uploadBytes: 1024, downloadBytes: 1024, totalBytes: 8192, expiresAt: '2030-01-01T00:00:00Z' }
 const ruleGroups = []
 const candidates = ['A', 'B'].map((name, index) => ({
   id: `node-${name.toLowerCase()}`, name: `Fixture ${name}`, groupId: 'initial', sourceId: '',
@@ -58,8 +67,32 @@ const handleRequest = async (request, response) => {
   requests.push({ kind, ...change })
   assert.equal(change.revision, revision)
   switch (change.action) {
-    case 'preview':
-      return json(response, { name: change.name, source: 'fresh', nodes: [{ name: 'Preview node', type: 'ss', delayMs: 9 }] })
+    case 'preview': {
+      const nodes = [{ name: 'Preview node', type: 'ss', delayMs: 9 }]
+      if (change.url) return json(response, { name: change.name, source: 'fresh', nodes })
+      const saved = subscriptions.find(group => group.id === change.groupId).sources.find(source => source.id === change.id)
+      const checkedAt = new Date(Date.UTC(2026, 11, 1, 0, ++savedPreviewCount)).toISOString()
+      const elapsedMs = 300
+      if (savedPreviewCount === 3) {
+        const issue = { stage: 'probe', code: 'probe_unavailable' }
+        saved.subscriptionMetadata.lastAttempt = { status: 'error', issue, checkedAt, elapsedMs }
+        return json(response, { error: draftUrl, issue, checkedAt, elapsedMs, lastResult: lastPreviewResult }, 503)
+      }
+      const reused = savedPreviewCount === 2
+      const source = reused ? 'cache' : 'fresh'
+      const warning = reused ? { stage: 'download', code: 'http_error', status: 503 } : undefined
+      const sourceCheckedAt = reused ? lastPreviewResult.sourceCheckedAt : checkedAt
+      const usage = savedPreviewCount < 4 ? previewUsage : null
+      lastPreviewResult = { name: saved.name, source, nodes, checkedAt, elapsedMs, sourceCheckedAt, usage, usageRecorded: true, warning }
+      saved.cached = true
+      saved.subscriptionMetadata = {
+        lastSuccessAt: sourceCheckedAt,
+        usage, usageRecorded: true,
+        lastPreview: { source, checkedAt, reachable: 1, total: 1 },
+        lastAttempt: { status: 'ok', source, checkedAt, elapsedMs, issue: warning },
+      }
+      return json(response, lastPreviewResult)
+    }
     case 'save-group':
       ruleGroups.push({ id: 'rules-custom', name: change.name, target: change.target, enabled: true, position: 0, sources: [] })
       revision++
@@ -118,10 +151,27 @@ try {
   const expect = async (code, message) => assert.notEqual(
     await waitFor(() => dom(`return Boolean(${code})`), { timeout: 8000 }), null, message,
   )
+  async function clickVisible(expression, message) {
+    let point
+    assert.notEqual(await waitFor(async () => {
+      const previous = point
+      point = await dom(`
+        const item = ${expression}
+        if (!item || item.matches(':disabled, [aria-disabled="true"]')) return null
+        item.scrollIntoView({ block: 'center', inline: 'nearest' })
+        const { x, y, width, height } = item.getBoundingClientRect()
+        const [middleX, middleY] = [x + width / 2, y + height / 2]
+        return item.contains(document.elementFromPoint(middleX, middleY)) ? [middleX, middleY] : null
+      `)
+      return point && previous && point.every((value, index) => value === previous[index])
+    }, { timeout: 8000 }), null, message)
+    await page.click(...point)
+  }
 
   await expect('el(\'input[type="password"]\')', 'Managed build must expose the local login')
   await dom(`fill(el('input[type="password"]'), ${JSON.stringify(password)}); click('Sign in')`)
   await expect('location.hash === "#/traffic/subscriptions" && section("subscriptions") && !section("local-rules")', 'Subscription controls did not load in their own page')
+  await expect('body().includes("Subscription metadata was not recorded with this cached download.")', 'A legacy download did not explain its missing metadata')
   await dom(`click('Add source', section('subscriptions'))`)
   await dom(`const form = section('subscriptions').querySelector('article form');
     fill(form.querySelector('input[type="text"], input:not([type])'), 'Draft');
@@ -139,6 +189,32 @@ try {
   await dom(`click('Save', section('subscriptions'))`)
   await expect('body().includes("draft.invalid")', 'Source draft did not appear')
   assert.equal(await dom('return body().includes("fixture-token")'), false)
+  await expect('body().includes("A successful download is needed to read traffic and expiry.")', 'An untested source did not explain its missing metadata')
+
+  const preview = `el('dialog[open]')`
+  const testSaved = `button('Test nodes', [...section('subscriptions').querySelectorAll('li')].find(item => item.innerText.includes('draft.invalid')))`
+  const closePreview = `${preview}?.querySelector('[aria-label="Close" i]')`
+  const revisionBeforePreview = revision
+  await clickVisible(testSaved, 'Could not open preview for the saved subscription')
+  await expect(`${preview}?.innerText.includes('Fresh download') && ${preview}?.innerText.includes('2 KiB of 8 KiB') && ${preview}?.innerText.includes('6 KiB') && ${preview}?.querySelector('time[datetime="2030-01-01T00:00:00Z"]')`,
+    'Fresh preview did not show source, traffic usage, remaining traffic, and expiry')
+  await clickVisible(closePreview, 'Could not close the fresh preview')
+  await expect(`body().includes('Downloaded cache available') && body().includes('Last successful preview') && body().includes('Last successful download')`,
+    'The saved source did not distinguish its downloaded cache from its preview result')
+
+  await clickVisible(testSaved, 'Could not retry the same saved subscription')
+  await expect(`${preview}?.innerText.includes('Used a cached download') && ${preview}?.innerText.includes('HTTP 503') && ${preview}?.innerText.includes('Values shown are from the last successful download.') && !!${preview}?.querySelector('table')`,
+    'The cached source preview did not report the fresh download error alongside the node result')
+  await clickVisible(`button('Retest', ${preview})`, 'Could not retest from the preview dialog')
+  await expect(`${preview}?.innerText.includes('Connectivity test') && ${preview}?.innerText.includes('Previous preview result') && ${preview}?.innerText.includes('Elapsed') && !!${preview}?.querySelector('table')`,
+    'The failed attempt did not keep the previous result or expose the stage and time')
+  assert.equal(await dom('return body().includes("fixture-token")'), false, 'Preview displayed an error containing the subscription credential')
+  await clickVisible(`button('Retry', ${preview})`, 'Could not retry after the reported error')
+  await expect(`${preview}?.innerText.includes('Fresh download') && !${preview}?.innerText.includes('Previous preview result') && !${preview}?.innerText.includes('6 KiB') && ${preview}?.innerText.includes('The last successful download did not include the missing traffic or expiry information.')`,
+    'Retry did not replace the prior result and explain missing traffic metadata from the upstream source')
+  await clickVisible(closePreview, 'Could not close the retried preview')
+  await expect(`!body().includes('Mihomo did not return the node connectivity results.')`, 'A succeeded retry left a stale error in the source row')
+  assert.equal(revision, revisionBeforePreview, 'Saved previews must not change the draft revision')
 
   await page.goto(`${origin}/#/traffic/rules/manage`)
   await expect('section("rules") && section("local-rules") && !section("subscriptions")', 'Rules management did not open separately from Subscriptions')
@@ -152,6 +228,14 @@ try {
 
   await expect('!button("Add rule", section("local-rules")).disabled', 'Local rules did not finish loading')
   await dom(`click('Add rule', section('local-rules'))`)
+  const requestCountBeforeInvalid = requests.length
+  await dom(`const form = section('local-rules').querySelector('form');
+    fill(form.querySelector('input'), 'DOMAIN,www.example.org,REJECT')`)
+  await expect(`section('local-rules').innerText.includes('DIRECT / 出口') &&
+    section('local-rules').innerText.includes('Unsupported rule target: REJECT') &&
+    section('local-rules').querySelector('input').matches(':invalid')`, 'Unsupported rule target was not explained inline')
+  await dom(`click('Save', section('local-rules'))`)
+  assert.equal(requests.length, requestCountBeforeInvalid, 'Invalid rule was sent to the Panel')
   await dom(`const form = section('local-rules').querySelector('form');
     fill(form.querySelector('input'), ${JSON.stringify(newRule)}); click('Save', form)`)
   await expect('body().includes("Fixture revision conflict") && !button("Save", section("local-rules")).disabled', 'Rule conflict did not keep the editor usable')
@@ -175,7 +259,7 @@ try {
   await expect('button("Restart core") && !section("subscriptions") && !section("local-rules")', 'Core controls did not have their own page')
 
   await page.goto(`${origin}/#/traffic/proxies`)
-  const fixtureBProbe = `el('button[aria-pressed][aria-labelledby$="-node-b"]')?.closest('article')?.querySelector('footer button')`
+  const fixtureBProbe = `el('button[aria-label="Test node Fixture B"]')`
   await expect(`${fixtureBProbe}?.disabled === false`, 'The Proxies page did not show the node test action')
   await dom(`${fixtureBProbe}.click()`)
   assert.notEqual(await waitFor(() => requests.at(-1)?.action === 'probe', { timeout: 8000 }), null)

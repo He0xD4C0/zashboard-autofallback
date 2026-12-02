@@ -1,5 +1,5 @@
 <template>
-  <main class="mx-auto w-full max-w-5xl space-y-3 px-4 pt-4 pb-24 sm:px-6 lg:pb-6">
+  <main class="w-full min-w-0 space-y-3 px-3 pt-4 pb-24 sm:px-6 lg:pb-6">
     <h1 v-if="!nodes" class="text-2xl font-semibold">{{ t('managedChooseProxyNode') }}</h1>
     <div v-if="readError" class="alert alert-error flex flex-wrap" role="alert">
       <span>{{ readError }}</span>
@@ -9,13 +9,14 @@
     <p v-if="core && core.status !== 'running'" class="text-sm" role="status">
       {{ t('managedCoreStatus') }} · {{ t('managedCoreStatus_' + core.status) }}
     </p>
-    <p v-if="submitting || job || core?.busy || (!nodes && !readError)" class="text-sm" role="status">
+    <p v-if="!activeProbe && (submitting || job || core?.busy || (!nodes && !readError))" class="text-sm" role="status">
       {{ t('managedCoreWorking') }}
     </p>
     <ManagedNodes
       v-if="nodes"
       :state="nodes"
       :disabled="disabled"
+      :testing-id="activeProbe?.scope === 'node' ? activeProbe.id : undefined"
       :disconnect-on-select="disconnect"
       @change="changeNode"
     />
@@ -36,7 +37,8 @@
             />
           </label>
           <p :id="modeDescriptionId" class="text-sm opacity-80">
-            {{ t('managedAutoFallbackDescription') }}
+            {{ t(nodes.autoFallback ? 'managedAutoImproveOn' : 'managedAutoImproveOff') }}
+            {{ t('managedHardFailover') }}
           </p>
         </div>
         <form class="space-y-2" @submit.prevent="saveInterval">
@@ -71,11 +73,15 @@
           type="button"
           class="btn min-h-11 w-full"
           :disabled="disabled || !nodes.nodes.length"
+          :aria-busy="(activeProbe?.scope === 'pool' && !activeProbe.scheduled) || undefined"
           @click="changeNode({ action: 'probe' }, true)"
         >
-          {{ t('managedSubscriptionTestNodes') }}
+          {{ t('managedTestAllNodes') }}
         </button>
-        <p v-if="settingsAction && (submitting || job)" role="status" class="text-sm">
+        <p v-if="activeProbe?.scope === 'pool'" role="status" class="text-sm">
+          {{ t(activeProbe.scheduled ? 'managedScheduledProbeRunning' : 'managedAllNodesTesting') }}
+        </p>
+        <p v-else-if="settingsAction && (submitting || job)" role="status" class="text-sm">
           {{ t('managedCoreWorking') }}
         </p>
         <p v-if="settingsAction && actionError" class="alert alert-error" role="alert">{{ actionError }}</p>
@@ -101,10 +107,13 @@ const MIN_FALLBACK_INTERVAL = 30
 const MAX_FALLBACK_INTERVAL = 3600
 const DEFAULT_FALLBACK_INTERVAL = 300
 
+type ProbeStatus = { scope: 'node'; id: string } | { scope: 'pool'; scheduled: boolean }
+
 type CoreState = {
   status: 'running' | 'stopped' | 'starting' | 'stopping' | 'failed'
   busy: boolean
   nodeSelectionBusy?: boolean
+  activeProbe?: ProbeStatus
   job?: { status: 'running' | 'ok' | 'failed'; message: string }
 }
 
@@ -120,6 +129,12 @@ const core = ref<CoreState>()
 const job = ref('')
 const waiting = ref(false)
 const submitting = ref(false)
+const requestedProbe = ref<Extract<ManagedNodeChange, { action: 'probe' }>>()
+const activeProbe = computed<ProbeStatus | undefined>(() => {
+  if ((!submitting.value && !job.value) || !requestedProbe.value) return core.value?.activeProbe
+  const { id } = requestedProbe.value
+  return id === undefined ? { scope: 'pool', scheduled: false } : { scope: 'node', id }
+})
 const readError = ref('')
 const actionError = ref('')
 const settingsAction = ref(false)
@@ -192,7 +207,10 @@ async function refresh() {
     const finished = status.job && status.job.status !== 'running'
     if (!job.value || finished) {
       const state = await request<ManagedNodesState>(managedNodesUrl)
-      if (!Array.isArray(state.nodes) || !Number.isInteger(state.revision)) throw new Error()
+      if (!Array.isArray(state.nodes) || !Number.isInteger(state.revision) ||
+        state.nodes.some((node) => typeof node?.id !== 'string' || !node.id)) {
+        throw new Error('Invalid managed node list')
+      }
       if (stale()) return
       nodes.value = state
     }
@@ -238,6 +256,7 @@ async function changeNode(change: ManagedNodeChange, inSettings = false) {
   const blocked = change.action === 'mode' ? modeDisabled.value :
     change.action === 'interval' ? policyDisabled.value : disabled.value
   if (blocked || !nodes.value) return
+  requestedProbe.value = change.action === 'probe' ? change : undefined
   submitting.value = true
   if (waiting.value) {
     ++readSequence
@@ -262,7 +281,7 @@ async function changeNode(change: ManagedNodeChange, inSettings = false) {
 
 onMounted(refresh)
 useIntervalFn(() => {
-  if (job.value || Date.now() >= nextRefreshAt) void refresh()
+  if (job.value || core.value?.activeProbe || Date.now() >= nextRefreshAt) void refresh()
 }, 1500)
 onBeforeUnmount(() => {
   disposed = true

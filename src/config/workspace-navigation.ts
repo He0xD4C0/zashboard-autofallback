@@ -3,7 +3,7 @@ import { ROUTE_NAME, SETTINGS_MENU_KEY } from '@/constant'
 export const workspaceNavigationGroups = [
   {
     label: 'workspaceMonitor',
-    routes: [ROUTE_NAME.diagnostics, ROUTE_NAME.overview, ROUTE_NAME.connections, ROUTE_NAME.logs],
+    routes: [ROUTE_NAME.diagnostics, ROUTE_NAME.connections, ROUTE_NAME.logs],
   },
   {
     label: 'workspaceTraffic',

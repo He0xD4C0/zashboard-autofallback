@@ -9,7 +9,6 @@ import DiagnosticsPage from '@/views/DiagnosticsPage.vue'
 import ExitsPage from '@/views/ExitsPage.vue'
 import HomePage from '@/views/HomePage.vue'
 import LogsPage from '@/views/LogsPage.vue'
-import OverviewPage from '@/views/OverviewPage.vue'
 import ProxiesPage from '@/views/ProxiesPage.vue'
 import RulesPage from '@/views/RulesPage.vue'
 import SettingsPage from '@/views/SettingsPage.vue'
@@ -20,7 +19,6 @@ import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-rou
 
 const workspace: RouteRecordRaw[] = [
   { path: 'monitor/diagnostics', name: ROUTE_NAME.diagnostics, component: DiagnosticsPage },
-  { path: 'monitor/overview', name: ROUTE_NAME.overview, component: OverviewPage },
   { path: 'monitor/connections', name: ROUTE_NAME.connections, component: ConnectionsPage },
   {
     path: 'monitor/connections/preferences',
@@ -65,7 +63,8 @@ const workspace: RouteRecordRaw[] = [
 const legacy: RouteRecordRaw[] = [
   ['/setup', ROUTE_NAME.setup],
   ['/diagnostics', ROUTE_NAME.diagnostics],
-  ['/overview', ROUTE_NAME.overview],
+  ['/overview', ROUTE_NAME.diagnostics],
+  ['/monitor/overview', ROUTE_NAME.diagnostics],
   ['/connections', ROUTE_NAME.connections],
   ['/logs', ROUTE_NAME.logs],
   ['/proxies', ROUTE_NAME.proxies],
@@ -105,7 +104,7 @@ router.beforeEach((to, from) => {
   if (to.name === ROUTE_NAME.settings) {
     const section = to.query.section ?? to.query.scrollTo
     if (section === 'overviewSettings') {
-      return { name: ROUTE_NAME.diagnostics, hash: '#diagnostics-overview' }
+      return { name: ROUTE_NAME.diagnostics, hash: '#diagnostics-overview-settings' }
     }
     if (typeof section === 'string' && Object.hasOwn(settingsCategoryRoutes, section)) {
       const name = settingsCategoryRoutes[section as SETTINGS_MENU_KEY]

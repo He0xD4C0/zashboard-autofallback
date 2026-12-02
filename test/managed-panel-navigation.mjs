@@ -14,6 +14,22 @@ const candidates = [
   { id: 'node-a', name: 'Fixture A', health: 'healthy', latencyMs: 10, score: 50 },
   { id: 'node-b', name: 'Fixture B', health: 'unknown', latencyMs: null, score: null },
 ].map((node) => ({ ...node, groupId: 'default', sourceId: '', lastChecked: null, eligible: true }))
+const longNodeName = 'Rank ' + 'VeryLongUnbrokenNodeName'.repeat(8)
+const previousCheck = '2026-12-01T20:00:00Z'
+const singleCheck = '2026-12-01T20:01:00Z'
+const batchCheck = '2026-12-01T20:02:00Z'
+const rankingCandidates = [
+  { ...candidates[1], id: 'rank-unrated', name: 'Rank unrated' },
+  { ...candidates[0], id: 'rank-z', name: 'Rank Z', score: 30, lastChecked: previousCheck },
+  { ...candidates[0], id: 'rank-zero', name: 'Rank zero', score: 0 },
+  { ...candidates[0], id: 'rank-10', name: 'Rank ten', score: 10 },
+  { ...candidates[0], id: 'rank-high', name: 'Top score', score: 90 },
+  { ...candidates[0], id: 'rank-long', name: longNodeName, score: 80 },
+  { ...candidates[0], id: 'rank-a', name: 'Rank A', score: 30 },
+  { ...candidates[0], id: 'rank-60', name: 'Rank sixty', score: 60 },
+  { ...candidates[0], id: 'rank-5', name: 'Rank five', score: 5 },
+]
+let nodeCandidates = candidates
 const now = new Date().toISOString()
 const diagnostics = {
   version: 1,
@@ -22,7 +38,22 @@ const diagnostics = {
   scoresMaxAge: 3600,
   purityMaxAge: 3600,
   refresh: null,
-  events: [],
+  events: [
+    {
+      at: now,
+      status: 'summary',
+      scope: 'candidates',
+      candidates: 2,
+      ok: 1,
+      unmeasured: 0,
+      action: 'switch-failed',
+      reason: 'hard-failure',
+      previous: 'Fixture A',
+      attempted: 'Fixture B',
+      failedAt: now,
+      attemptedAt: now,
+    },
+  ],
   nodes: [
     {
       ...candidates[0],
@@ -37,6 +68,8 @@ const diagnostics = {
   ],
 }
 const mutations = []
+const probes = []
+const probePolls = []
 const jobPolls = []
 let coreStatus = 'running'
 let autoFallback = true
@@ -45,6 +78,10 @@ let activeId = 'node-a'
 let preferredId = null
 let selectJob = false
 let backgroundJob = false
+let probeRunning = false
+let completeProbe = false
+let scheduledProbe = false
+let cacheFlushes = 0
 
 const json = (response, body, status = 200) => {
   response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
@@ -72,6 +109,16 @@ async function handle(request, response) {
   }
   if (url.pathname.startsWith('/mihomo-api/')) {
     if (coreStatus === 'stopped') return json(response, { error: 'Mihomo is stopped' }, 502)
+    if (url.pathname === '/mihomo-api/configs' && request.method === 'GET') {
+      const configs = await fetch(mihomo.url + '/configs').then((upstream) => upstream.json())
+      return json(response, { ...configs, 'mixed-port': 7897, 'allow-lan': true })
+    }
+    if (/^\/mihomo-api\/cache\/(dns|fakeip|smart)\/flush$/.test(url.pathname) && request.method === 'POST') {
+      cacheFlushes++
+      response.writeHead(204)
+      response.end()
+      return
+    }
     return forward(response, mihomo.url + request.url.slice('/mihomo-api'.length))
   }
   if (request.method === 'GET') {
@@ -80,17 +127,49 @@ async function handle(request, response) {
         return json(response, diagnostics)
       case '/autofallback/core': {
         const job = url.searchParams.get('job')
+        const probingNode = probes.at(-1)?.id
+        if (probeRunning && completeProbe) {
+          nodeCandidates = nodeCandidates.map((node) => {
+            if (!probingNode) return { ...node, lastChecked: batchCheck }
+            if (node.id === probingNode)
+              return {
+                ...node,
+                health: 'degraded',
+                score: 100,
+                latencyMs: 45,
+                lastChecked: singleCheck,
+              }
+            return node
+          })
+          probeRunning = false
+        }
         const core = {
           ...revisions,
           status: coreStatus,
           autoFallback,
           current: 'v1.19.33',
           previous: null,
-          busy: selectJob || backgroundJob,
+          busy: selectJob || backgroundJob || probeRunning || scheduledProbe,
           nodeSelectionBusy: selectJob,
+          mixedPortPublication: { address: '127.0.0.1', port: 17897, loopback: true, wildcard: false },
           message: '',
         }
-        if (job) {
+        if (probeRunning) {
+          core.activeProbe = probingNode
+            ? { scope: 'node', id: probingNode }
+            : { scope: 'pool', scheduled: false }
+        } else if (scheduledProbe) {
+          core.activeProbe = { scope: 'pool', scheduled: true }
+        }
+        if (job === 'probe-fixture' || job === 'batch-probe-fixture') {
+          probePolls.push(job)
+          core.job = {
+            id: job,
+            action: job === 'probe-fixture' ? 'managed-probe-node' : 'managed-probe',
+            status: probeRunning ? 'running' : 'ok',
+            message: '',
+          }
+        } else if (job) {
           assert.equal(job, 'select-fixture')
           jobPolls.push(job)
           const status = jobPolls.length === 1 ? 'running' : 'ok'
@@ -109,7 +188,7 @@ async function handle(request, response) {
           fallbackIntervalSeconds,
           activeId,
           preferredId,
-          nodes: candidates,
+          nodes: nodeCandidates,
         })
       case '/autofallback/subscriptions':
         return json(response, { ...revisions, groups: [] })
@@ -124,8 +203,14 @@ async function handle(request, response) {
   let body = ''
   for await (const part of request) body += part
   const change = JSON.parse(body)
-  mutations.push(change)
   assert.equal(change.revision, revision)
+  if (change.action === 'probe') {
+    probes.push(change)
+    probeRunning = true
+    completeProbe = false
+    return json(response, { job: change.id ? 'probe-fixture' : 'batch-probe-fixture' }, 202)
+  }
+  mutations.push(change)
   if (change.action === 'mode') {
     autoFallback = change.enabled
     return json(response, { job: null })
@@ -156,7 +241,7 @@ try {
     args: ['--lang=en-US', ...(process.getuid?.() === 0 ? ['--no-sandbox'] : [])],
   })
   browser = await connectBrowser(debuggingPort)
-  let page = await browser.newPage()
+  let page = await browser.newPage({ width: 1920, height: 1080 })
   await page.call('Emulation.setEmulatedMedia', {
     features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
   })
@@ -204,7 +289,13 @@ try {
     const controlA = { key: 'a', code: 'KeyA', modifiers: 2, windowsVirtualKeyCode: 65 }
     await page.call('Input.dispatchKeyEvent', { ...controlA, type: 'keyDown' })
     await page.call('Input.dispatchKeyEvent', { ...controlA, type: 'keyUp' })
-    await page.call('Input.insertText', { text: value })
+    if (value) {
+      await page.call('Input.insertText', { text: value })
+    } else {
+      const backspace = { key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 }
+      await page.call('Input.dispatchKeyEvent', { ...backspace, type: 'keyDown' })
+      await page.call('Input.dispatchKeyEvent', { ...backspace, type: 'keyUp' })
+    }
   }
 
   const byText = (selector, text, root = 'document') =>
@@ -214,9 +305,26 @@ try {
   const diagnosticsHeading = byText('h1', 'Diagnostics')
   const pickerHeading = byText('h1', 'Choose proxy node')
   const picker = query('main')
-  const card = (name) => `[...(${picker})?.querySelectorAll('button[aria-pressed]') || []].find(
-    button => document.getElementById(button.getAttribute('aria-labelledby'))?.textContent.trim() === ${JSON.stringify(name)}
-  )`
+  const cardButtons = `[...(${picker})?.querySelectorAll('button[aria-pressed]') || []]`
+  const cardName = `(button) => document.getElementById(button.getAttribute('aria-labelledby'))?.textContent.trim()`
+  const card = (name) =>
+    `${cardButtons}.find(button => (${cardName})(button) === ${JSON.stringify(name)})`
+  const cardOrderIs = (names) =>
+    `JSON.stringify(${cardButtons}.map(${cardName})) === ${JSON.stringify(JSON.stringify(names))}`
+  const cardGrid = () =>
+    page.evaluate(`(() => {
+    const boxes = ${cardButtons}.map(button => button.closest('article').getBoundingClientRect())
+    const firstRow = boxes.filter(box => box.top === boxes[0]?.top)
+    const secondRow = boxes.find(box => box.top > boxes[0]?.top)
+    return {
+      columns: firstRow.length,
+      fixedSize: boxes.length > 0 && boxes.every(box => box.width === 176 && box.height === 96),
+      horizontalGap: firstRow.slice(1).map((box, index) => box.left - firstRow[index].right),
+      verticalGap: secondRow ? secondRow.top - boxes[0].bottom : null,
+      fitsViewport: document.documentElement.scrollWidth <= innerWidth && document.body.scrollWidth <= innerWidth &&
+        boxes.every(box => box.left >= 0 && box.right <= innerWidth),
+    }
+  })()`)
   const fixtureA = card('Fixture A')
   const fixtureB = card('Fixture B')
   const selected = (button) => `${button}?.getAttribute('aria-pressed') === 'true'`
@@ -225,12 +333,19 @@ try {
   const navigation = query('nav[aria-label="Navigation"]')
   const navigationLink = (path, root = navigation) => within(root, `a[href="#${path}"]`)
   const hasText = (root, text) => `(${root})?.innerText.includes(${JSON.stringify(text)})`
+  const scoreTable = `(${byText('caption', 'Node scores')})?.closest('table')`
   const autoSwitch = (root = desktopSettings) => within(root, '[role="switch"]')
-  const overviewToggle = (root = desktopSettings) =>
-    within(byText('label', 'Split overview page', root), 'input[type="checkbox"]')
+  const sidebarStatsToggle = (root = desktopSettings) =>
+    within(
+      byText('label', 'Show statistics when the sidebar is collapsed', root),
+      'input[type="checkbox"]',
+    )
   const checkInterval = within(desktopSettings, 'input[type="number"]')
   const visible = (element) => `Boolean((${element})?.getClientRects().length)`
 
+  const { identifier: legacySplitSeed } = await page.call('Page.addScriptToEvaluateOnNewDocument', {
+    source: "localStorage.setItem('config/split-overview-page', 'true');",
+  })
   await page.goto(`${origin}/#/monitor/diagnostics`)
   const setupPassword = query('input[type="password"]')
   const setupSubmit = byText('button', 'Sign in')
@@ -238,6 +353,7 @@ try {
     `location.hash.startsWith('#/login') && (${setupPassword})?.autocomplete === 'current-password' && !document.querySelector('form input:not([type="password"])')`,
     'Fresh direct link did not show password-only managed sign-in',
   )
+  await page.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: legacySplitSeed })
   await click(query('button[aria-label="Show password"]'), 'Could not reveal the password input')
   await expect(
     `document.querySelector('input[name="password"]')?.type === 'text'`,
@@ -260,13 +376,21 @@ try {
     `location.hash === '#/monitor/diagnostics' && Boolean(${diagnosticsHeading})`,
     'Setup did not return to the requested Diagnostics page',
   )
+  await expect(hasText(scoreTable, 'Fixture A'), 'Diagnostics did not render the score table')
+  const failedSwitch = `[...document.querySelectorAll('main li')].find(item => item.textContent.includes('Exit switch failed'))`
   await expect(
-    `document.querySelector('table')?.innerText.includes('Fixture A')`,
-    'Diagnostics did not render the score table',
+    `${hasText(failedSwitch, 'Attempted switch to Fixture B')} && !${hasText(failedSwitch, 'New exit activated')}`,
+    'Diagnostics did not distinguish a failed switch attempt from an active exit',
+  )
+  const overviewHeading = byText('h2', 'Overview')
+  const routesHeading = byText('h2', 'Current routes')
+  await expect(
+    `${visible(overviewHeading)} && ${visible(routesHeading)} && (${overviewHeading}).getBoundingClientRect().top < (${routesHeading}).getBoundingClientRect().top`,
+    'Diagnostics did not place Overview above Current routes when the old split setting was saved',
   )
   await expect(
-    `${visible(overviewToggle())} && !(${autoSwitch()})`,
-    'Diagnostics did not show its own Overview settings in the right rail',
+    `${visible(sidebarStatsToggle())} && ${hasText(desktopSettings, 'Auto-check IP on startup')} && ${hasText(desktopSettings, 'Card settings')} && !(${autoSwitch()}) && !${hasText(desktopSettings, 'Split overview page')} && !(${navigationLink('/monitor/overview')})`,
+    'Diagnostics did not keep the Overview controls in its own settings without a standalone page',
   )
   assert.equal(
     await page.evaluate(`Boolean(${within(desktopSettings, 'nav, a[href*="/settings"]')})`),
@@ -276,13 +400,14 @@ try {
     await expect(hasText(navigation, group), `Desktop navigation did not show the ${group} group`)
   }
 
+  nodeCandidates = rankingCandidates
   await click(query('nav a[aria-label="Proxies"]'), 'Could not reach Proxies from the sidebar')
   await expect(
     `location.hash === '#/traffic/proxies' && Boolean(${pickerHeading})`,
     'Proxies did not show its node picker',
   )
   await expect(
-    `${visible(desktopSettings)} && !${visible(compactSettings)} && ${visible(autoSwitch())} && !(${overviewToggle()})`,
+    `${visible(desktopSettings)} && !${visible(compactSettings)} && ${visible(autoSwitch())} && !(${sidebarStatsToggle()})`,
     'Desktop Proxies did not show its own right settings',
   )
   await expect(
@@ -297,6 +422,144 @@ try {
     'Desktop navigation, node picker, and page settings were not laid out left to right',
   )
 
+  const rankedNames = [
+    'Top score',
+    longNodeName,
+    'Rank sixty',
+    'Rank Z',
+    'Rank A',
+    'Rank ten',
+    'Rank five',
+    'Rank zero',
+    'Rank unrated',
+  ]
+  await expect(
+    cardOrderIs(rankedNames),
+    'Cards did not sort by score, retain ties, and put zero ahead of unscored nodes',
+  )
+  const expandSidebar = query('button[aria-label="Toggle sidebar"][aria-expanded="false"]')
+  if (await page.evaluate(`Boolean(${expandSidebar})`)) {
+    await click(expandSidebar, 'Could not expand the sidebar for the 1920px check')
+  }
+  await expect(
+    `Boolean(${query('.home-page.sidebar-expanded')})`,
+    'The 1920px check did not use the expanded sidebar',
+  )
+  const widescreenGrid = await cardGrid()
+  assert.ok(
+    widescreenGrid.columns >= 7,
+    `Expected at least seven columns at 1920px, got ${widescreenGrid.columns}`,
+  )
+  assert.ok(
+    widescreenGrid.fixedSize && widescreenGrid.fitsViewport,
+    'Widescreen cards escaped their 176×96 footprint',
+  )
+  assert.ok(
+    widescreenGrid.horizontalGap.every((gap) => gap === 8),
+    'Widescreen card columns were not 8px apart',
+  )
+  assert.equal(widescreenGrid.verticalGap, 8, 'Widescreen card rows were not 8px apart')
+  await expect(
+    `(() => {
+    const button = ${card(longNodeName)}
+    const label = document.getElementById(button.getAttribute('aria-labelledby')).getBoundingClientRect()
+    const frame = button.closest('article').getBoundingClientRect()
+    return button.title === ${JSON.stringify(longNodeName)} && label.left >= frame.left && label.right <= frame.right && label.top >= frame.top && label.bottom <= frame.bottom
+  })()`,
+    'The long node name escaped the card',
+  )
+
+  const nodeSearch = within(picker, 'input[type="search"]')
+  await replaceInput(nodeSearch, 'Rank', 'Could not search the ranked node cards')
+  await expect(
+    cardOrderIs(rankedNames.slice(1)),
+    'Search changed the score order of matching cards',
+  )
+  await replaceInput(nodeSearch, 'Top score', 'Could not narrow the search to one card')
+  await expect(
+    cardOrderIs(['Top score']),
+    'Single-result search did not show only the matching node',
+  )
+  assert.ok((await cardGrid()).fixedSize, 'The only node card stretched after filtering')
+  await replaceInput(nodeSearch, '', 'Could not clear node search')
+  await expect(cardOrderIs(rankedNames), 'Clearing node search did not restore the score order')
+  const zeroCard = card('Rank zero')
+  const probeButton = `(${zeroCard})?.closest('article')?.querySelector('button:not([aria-pressed])')`
+  const otherMeasurements = `${cardButtons}.filter(button => (${cardName})(button) !== 'Rank zero').map(button => ({
+    name: (${cardName})(button),
+    status: document.getElementById(button.getAttribute('aria-describedby'))?.innerText,
+    checked: button.closest('article').querySelector('time')?.getAttribute('datetime') ?? null,
+  }))`
+  const beforeProbe = await page.evaluate(otherMeasurements)
+  await click(probeButton, 'The node card probe action was not independently clickable')
+  assert.notEqual(
+    await waitFor(() => probePolls.includes('probe-fixture')),
+    null,
+    'The browser did not poll the single-node job',
+  )
+  const busyCards = `(${picker})?.querySelectorAll('article button[aria-busy="true"]').length`
+  const batchButton = byText('button', 'Test all nodes', desktopSettings)
+  const scopedProgress = `(${probeButton})?.getAttribute('aria-busy') === 'true' && ${busyCards} === 1 && (${batchButton})?.getAttribute('aria-busy') !== 'true' && !${hasText(picker, 'Operation in progress')} && !${hasText(desktopSettings, 'Operation in progress')}`
+  await expect(
+    scopedProgress,
+    'The running single-node job did not restrict progress to the clicked card',
+  )
+  await page.reload()
+  await expect(scopedProgress, 'Reload did not recover single-node progress from the Panel')
+  assert.deepEqual(
+    await page.evaluate(otherMeasurements),
+    beforeProbe,
+    'Other node measurements changed during a single probe',
+  )
+
+  completeProbe = true
+  const zeroStatus = `document.getElementById((${zeroCard})?.getAttribute('aria-describedby'))`
+  await expect(
+    `${cardOrderIs(['Rank zero', ...rankedNames.filter((name) => name !== 'Rank zero')])} && ${busyCards} === 0 && ${hasText(zeroStatus, 'Degraded')} && ${hasText(zeroStatus, '45 ms')} && (${zeroCard})?.closest('article')?.querySelector('time')?.getAttribute('datetime') === ${JSON.stringify(singleCheck)}`,
+    'Single-node completion did not clear progress, update measurements, and re-sort cards',
+  )
+  assert.deepEqual(
+    await page.evaluate(otherMeasurements),
+    beforeProbe,
+    'The single probe changed another node’s status or check time',
+  )
+  assert.deepEqual(probes, [{ action: 'probe', id: 'rank-zero', revision }])
+  assert.equal(mutations.length, 0, 'The independent probe also attempted to select a node')
+
+  await click(batchButton, 'The right rail did not offer the batch probe')
+  assert.notEqual(
+    await waitFor(() => probePolls.includes('batch-probe-fixture')),
+    null,
+    'The browser did not poll the batch job',
+  )
+  assert.deepEqual(probes, [
+    { action: 'probe', id: 'rank-zero', revision },
+    { action: 'probe', revision },
+  ])
+  await expect(
+    `${busyCards} === 0 && (${batchButton})?.getAttribute('aria-busy') === 'true' && ${hasText(desktopSettings, 'Testing all nodes…')}`,
+    'The batch progress did not stay on the batch action',
+  )
+  completeProbe = true
+  await expect(
+    `${cardButtons}.length === ${rankedNames.length} && ${cardButtons}.every(button => button.closest('article').querySelector('time')?.getAttribute('datetime') === ${JSON.stringify(batchCheck)})`,
+    'Batch completion did not refresh check times for all nodes',
+  )
+
+  scheduledProbe = true
+  await page.reload()
+  await expect(
+    `${busyCards} === 0 && (${batchButton})?.getAttribute('aria-busy') !== 'true' && ${hasText(desktopSettings, 'Scheduled health check in progress')} && !${hasText(desktopSettings, 'Testing all nodes…')}`,
+    'Scheduled health check was not distinguished from a manual probe',
+  )
+  scheduledProbe = false
+  await expect(
+    `!${hasText(desktopSettings, 'Scheduled health check in progress')}`,
+    'Scheduled progress did not clear',
+  )
+  assert.equal(probes.length, 2, 'Displaying scheduled progress unexpectedly sent a probe request')
+  nodeCandidates = candidates
+
   const exitLink = query('nav a[aria-label="Exits"]')
   const runtimeGroup = query('[data-group-name="Group-000"]')
   const runtimeProvider = query('[data-proxy-page-item="provider-0"]')
@@ -310,7 +573,7 @@ try {
     'Exits did not show runtime groups separately from node selection',
   )
   await expect(
-    `${visible(within(`(${byText('span', 'Sort by', desktopSettings)})?.closest('label')`, 'select'))} && !(${autoSwitch()}) && !(${overviewToggle()})`,
+    `${visible(within(`(${byText('span', 'Sort by', desktopSettings)})?.closest('label')`, 'select'))} && !(${autoSwitch()}) && !(${sidebarStatsToggle()})`,
     'Exits did not replace settings from the previous page with its own controls',
   )
   await click(
@@ -454,7 +717,7 @@ try {
     'Migrated profile lost Diagnostics navigation',
   )
   await expect(
-    `location.hash === '#/monitor/diagnostics' && document.querySelector('table')?.innerText.includes('Fixture A')`,
+    `location.hash === '#/monitor/diagnostics' && ${hasText(scoreTable, 'Fixture A')}`,
     'Previously saved same-origin backend did not recover Diagnostics',
   )
 
@@ -474,21 +737,24 @@ try {
 
   await click(query('nav a[aria-label="Diagnostics"]'), 'Could not return to Diagnostics')
   await expect(
-    `location.hash === '#/monitor/diagnostics' && Boolean(${overviewToggle()})`,
+    `location.hash === '#/monitor/diagnostics' && Boolean(${sidebarStatsToggle()})`,
     'The right rail did not update to the Diagnostics settings',
   )
-  const wasSplit = await page.evaluate(`(${overviewToggle()}).checked`)
-  await click(overviewToggle(), 'Could not edit the moved Overview setting')
-  await expect(`(${overviewToggle()})?.checked === ${!wasSplit}`, 'Overview control did not update')
+  const showedStats = await page.evaluate(`(${sidebarStatsToggle()}).checked`)
+  await click(sidebarStatsToggle(), 'Could not edit the sidebar statistics setting')
+  await expect(
+    `(${sidebarStatsToggle()})?.checked === ${!showedStats}`,
+    'Sidebar statistics control did not update',
+  )
   await page.reload()
   await expect(
-    `(${overviewToggle()})?.checked === ${!wasSplit}`,
-    'Overview setting did not persist after reload',
+    `(${sidebarStatsToggle()})?.checked === ${!showedStats}`,
+    'Sidebar statistics setting did not persist after reload',
   )
 
   await page.goto(`${origin}/#/settings?section=overviewSettings`)
   await expect(
-    `location.hash === '#/monitor/diagnostics#diagnostics-overview' && Boolean(${overviewToggle()})`,
+    `location.hash === '#/monitor/diagnostics#diagnostics-overview-settings' && Boolean(${sidebarStatsToggle()})`,
     'The previous Overview settings link did not reach its new location',
   )
 
@@ -551,12 +817,16 @@ try {
     'Could not sign in to the same-origin Panel after ignoring the remote backend',
   )
   await expect(
-    `location.hash === '#/monitor/diagnostics' && document.querySelector('table')?.innerText.includes('Fixture A')`,
+    `location.hash === '#/monitor/diagnostics' && ${hasText(scoreTable, 'Fixture A')}`,
     'Managed sign-in did not use the same-origin Panel when a remote backend was supplied',
   )
 
   for (const [route, setting, staleSetting] of [
-    ['/monitor/connections', 'Hide connection regex', 'Split overview page'],
+    [
+      '/monitor/connections',
+      'Hide connection regex',
+      'Show statistics when the sidebar is collapsed',
+    ],
     ['/monitor/logs', 'Log style', 'Hide connection regex'],
     ['/traffic/rules', 'Rule style', 'Log style'],
   ]) {
@@ -599,6 +869,47 @@ try {
     `location.hash === '#/system/network' && ${hasText('document.body', 'Mixed port')} && ${hasText(desktopSettings, 'Flush DNS cache')} && !${hasText(desktopSettings, 'Restart core')}`,
     'The network page did not show local listening data and its own cache action',
   )
+  await expect(
+    `${hasText('document.body', '7897')} && ${hasText('document.body', '127.0.0.1:17897')} && ${hasText('document.body', 'Host loopback only')}`,
+    'Network did not distinguish the core port from the host loopback publication',
+  )
+  await page.call('Browser.grantPermissions', { origin, permissions: ['clipboardReadWrite'] })
+  for (const [protocol, url] of [
+    ['HTTP', 'http://127.0.0.1:17897'],
+    ['SOCKS5', 'socks5://127.0.0.1:17897'],
+  ]) {
+    await click(byText('button', `Copy ${protocol}`), `Could not copy the ${protocol} URL`)
+    await expect(
+      `navigator.clipboard.readText().then(value => value === ${JSON.stringify(url)})`,
+      `The ${protocol} copy action did not put the published URL on the clipboard`,
+    )
+  }
+
+  const searchBox = query('input[role="combobox"][placeholder="Search settings"]')
+  const cacheSearches = [
+    ['DNS', 'Flush DNS cache'],
+    ['清空DNS缓存', 'Flush DNS cache'],
+    ['fake-ip', 'Flush fake IP'],
+  ]
+  const cacheResult = (name) =>
+    `[...document.querySelectorAll('[role="option"]')].find(option => option.innerText.includes(${JSON.stringify(name)}) && option.innerText.includes('Page settings'))`
+  for (const from of ['/system/network', '/system/settings']) {
+    for (const [search, action] of cacheSearches) {
+      const result = cacheResult(action)
+      await click(navigationLink(from), `Could not open ${from} for cache search`)
+      await replaceInput(searchBox, search, `Could not search for ${search} from ${from}`)
+      await expect(
+        `Boolean(${result}) && ${hasText(query('[role="listbox"]'), 'Network and listeners')}`,
+        `Cache search did not advertise Network and listeners → Page settings → ${action}`,
+      )
+      await click(result, `The ${action} search result could not be selected from ${from}`)
+      await expect(
+        `location.hash.startsWith('#/system/network?setting=') && document.activeElement === (${byText('button', action, desktopSettings)})`,
+        `Search did not focus ${action} in Network page settings from ${from}`,
+      )
+      assert.equal(cacheFlushes, 0, 'Selecting a search result unexpectedly flushed a cache')
+    }
+  }
 
   await click(navigationLink('/system/settings'), 'Could not open application settings')
   await replaceInput(
@@ -648,11 +959,11 @@ try {
       `Legacy ${legacy} did not redirect to ${canonical}`,
     )
   }
-  if (!wasSplit) {
-    await page.goto(`${origin}/#/overview`)
+  for (const legacyOverview of ['/overview', '/monitor/overview']) {
+    await page.goto(`${origin}/#${legacyOverview}`)
     await expect(
-      `location.hash === '#/monitor/overview'`,
-      'Legacy Overview did not open the enabled Overview page',
+      `location.hash === '#/monitor/diagnostics' && ${visible(overviewHeading)}`,
+      `Legacy ${legacyOverview} did not open Overview inside Diagnostics`,
     )
   }
   await page.close()
@@ -698,8 +1009,8 @@ try {
   const settingsDialog = query('dialog[aria-label="Page settings"][open]')
   await expect(visible(settingsDialog), 'Compact page settings did not open as a labeled dialog')
   await expect(
-    `(${overviewToggle(settingsDialog)})?.checked === ${!wasSplit} && !(${autoSwitch(settingsDialog)})`,
-    'Compact Diagnostics did not show the saved Overview setting in its own dialog',
+    `(${sidebarStatsToggle(settingsDialog)})?.checked === ${!showedStats} && !(${autoSwitch(settingsDialog)}) && !${hasText(settingsDialog, 'Split overview page')}`,
+    'Compact Diagnostics did not show its remaining settings in its own dialog',
   )
   assert.equal(
     await page.evaluate(`Boolean(${within(settingsDialog, 'nav, a[href*="/settings"]')})`),
@@ -714,17 +1025,68 @@ try {
     `document.activeElement === (${compactSettings})`,
     'Compact settings did not restore launcher focus',
   )
+  for (const from of ['/system/network', '/system/settings']) {
+    for (const [search, action] of cacheSearches) {
+      await page.goto(`${origin}/#${from}`)
+      await expect(`location.hash === '#${from}'`, `Could not open ${from} on mobile`)
+      await replaceInput(searchBox, search, `Could not search for ${search} from ${from} on mobile`)
+      await click(cacheResult(action), `Could not select the mobile ${action} result`)
+      await expect(
+        `${visible(settingsDialog)} && document.activeElement === (${byText('button', action, settingsDialog)})`,
+        `Mobile search from ${from} did not reveal page settings and focus ${action}`,
+      )
+      assert.equal(cacheFlushes, 0, 'Mobile search unexpectedly flushed a cache')
+      await click(
+        within(settingsDialog, 'button[aria-label="Close"]'),
+        'Could not close Network page settings',
+      )
+    }
+  }
   await click(navigationLink('/traffic/proxies'), 'Could not open compact Proxies')
   await expect(
     `location.hash === '#/traffic/proxies' && ${visible(fixtureB)}`,
     'Compact Proxies did not show node cards',
   )
+  const mobileGrid = await cardGrid()
+  assert.deepEqual(
+    mobileGrid,
+    {
+      columns: 2,
+      fixedSize: true,
+      horizontalGap: [8],
+      verticalGap: null,
+      fitsViewport: true,
+    },
+    'The 390px viewport did not fit two 176×96 node cards with an 8px gap',
+  )
   await click(compactSettings, 'Could not reopen page settings for compact Proxies')
   await expect(
-    `(${autoSwitch(settingsDialog)})?.checked && !(${overviewToggle(settingsDialog)})`,
+    `(${autoSwitch(settingsDialog)})?.checked && !(${sidebarStatsToggle(settingsDialog)})`,
     'Compact Proxies did not show the current automatic mode or retained Diagnostics settings',
   )
   await page.close()
+
+  nodeCandidates = rankingCandidates
+  page = await browser.newPage({ width: 320, height: 720, mobile: true })
+  await page.goto(`${origin}/#/traffic/proxies`)
+  await expect(
+    cardOrderIs(rankedNames),
+    'The full ranked list did not render on the narrow viewport',
+  )
+  const narrowGrid = await cardGrid()
+  assert.deepEqual(
+    narrowGrid,
+    {
+      columns: 1,
+      fixedSize: true,
+      horizontalGap: [],
+      verticalGap: 8,
+      fitsViewport: true,
+    },
+    'The 320px viewport overflowed or changed the card size',
+  )
+  await page.close()
+  nodeCandidates = candidates
 
   coreStatus = 'stopped'
   page = await browser.newPage()
@@ -746,6 +1108,9 @@ try {
 
   console.log(
     'Managed Panel sign-in, lifecycle access, node cards, and responsive page settings passed',
+  )
+  console.log(
+    `Node card columns at 1920px, 390px, 320px: ${widescreenGrid.columns}, ${mobileGrid.columns}, ${narrowGrid.columns}`,
   )
 } finally {
   browser?.close()

@@ -16,6 +16,7 @@ export const pageSettingsTarget: InjectionKey<Readonly<ShallowRef<HTMLElement | 
   Symbol('pageSettingsTarget')
 export const registerPageSettings: InjectionKey<(routeName: string) => () => void> =
   Symbol('registerPageSettings')
+export const revealPageSettings: InjectionKey<() => Promise<void>> = Symbol('revealPageSettings')
 </script>
 
 <script setup lang="ts">

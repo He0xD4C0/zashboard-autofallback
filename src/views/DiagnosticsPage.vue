@@ -13,6 +13,8 @@
       </button>
     </header>
 
+    <DiagnosticsOverview />
+
     <div
       v-if="!localBackend"
       class="space-y-3"
@@ -253,15 +255,24 @@
               class="flex min-w-0 flex-wrap gap-x-3 gap-y-1 py-3 text-sm wrap-anywhere"
             >
               <time :datetime="event.at || undefined">{{ date(event.at) }}</time>
-              <strong>{{ event.group || t('diagnosticSummary') }}</strong>
-              <span>{{ statusOf(event.status) }}</span>
+              <strong>{{ event.scope === 'candidates' ? t('patrolCandidates') : event.group || t('diagnosticSummary') }}</strong>
+              <span v-if="event.scope === 'candidates'">
+                {{ event.candidates ? t('patrolNodeCounts', { healthy: event.ok, total: event.candidates, unknown: event.unmeasured }) : t('patrolNoNodes') }}
+              </span>
+              <span v-else-if="event.status !== 'summary'">{{ statusOf(event.status) }}</span>
               <span v-if="event.node">{{ event.previous || event.node }}</span>
               <span v-if="event.action">{{ t(actionLabels[event.action] || 'statusLabel') }}</span>
-              <span v-if="event.selected">→ {{ event.selected }}</span>
+              <span v-if="event.selected">{{ event.node ? '' : event.previous }} → {{ event.selected }}</span>
+              <span v-if="event.attempted">{{ t('patrolAttemptedNode', { node: event.attempted }) }}</span>
               <span v-if="event.targets != null">{{ event.ok ?? 0 }}/{{ event.targets }}</span>
-              <span v-if="event.groups != null"
-                >{{ t('diagnosticProblems') }} {{ event.problems ?? 0 }}/{{ event.groups }}</span
-              >
+              <span v-if="event.groups != null">
+                {{ event.groups ? t('patrolGroupCounts', { problems: event.problems ?? 0, total: event.groups }) : t('patrolNoGroups') }}
+              </span>
+              <span v-if="event.reason">{{ t(patrolReasons[event.reason]) }}</span>
+              <span v-if="event.failedAt">{{ t('patrolFirstFailure') }} {{ date(event.failedAt) }}</span>
+              <span v-if="event.attemptedAt">{{ t('patrolAttemptedAt') }} {{ date(event.attemptedAt) }}</span>
+              <span v-if="event.switchedAt">{{ t('patrolActivated') }} {{ date(event.switchedAt) }}</span>
+              <span v-if="event.switchedAt">{{ t('patrolConfirmed') }} {{ event.confirmedAt ? date(event.confirmedAt) : t('diagnosticMissing') }}</span>
             </li>
           </ul>
           <p v-else>{{ t('diagnosticMissing') }}</p>
@@ -274,7 +285,6 @@
         {{ t('diagnosticMissing') }}
       </p>
     </div>
-    <DiagnosticsOverview />
   </main>
 </template>
 
@@ -321,10 +331,19 @@ type Snapshot = {
     node: string
     previous: string
     selected: string
+    attempted?: string
     groups?: number
     problems?: number
     targets?: number
     ok?: number
+    scope?: 'candidates'
+    candidates?: number
+    unmeasured?: number
+    reason?: 'hard-failure' | 'sustained-degradation' | 'no-active-node' | null
+    failedAt?: string | null
+    attemptedAt?: string | null
+    switchedAt?: string | null
+    confirmedAt?: string | null
   }[]
   refresh: { status: string; at: string } | null
 }
@@ -492,8 +511,14 @@ const statusLabels: Record<string, string> = {
   summary: 'diagnosticSummary',
 }
 const statusOf = (status: string) => t(statusLabels[status] || 'statusLabel')
+const patrolReasons = {
+  'hard-failure': 'patrolHardFailure',
+  'sustained-degradation': 'patrolDegraded',
+  'no-active-node': 'patrolNoActive',
+} as const
 const actionLabels: Record<string, string> = {
   switched: 'diagnosticSwitched',
+  'switch-failed': 'patrolSwitchFailed',
   'selection-changed': 'diagnosticSelectionChanged',
   'reselect-unconfirmed': 'diagnosticUnconfirmed',
   'no-healthy-alternative': 'diagnosticNoAlternative',

@@ -276,7 +276,7 @@ def main():
             elif operation == "purity":
                 purity()
             elif operation == "watchdog":
-                if script("tools/watchdog.py"):
+                if os.environ.get("PANEL_MANAGED_SINGLE_NODE") != "1" and script("tools/watchdog.py"):
                     raise RuntimeError("watchdog failed")
             elif operation in {"rules", "local-rules", "official-rules"}:
                 if operation == "rules":

@@ -72,14 +72,14 @@ def _node_sources(document, cache, legacy_cache, scratch, refresh):
             if not source["enabled"]:
                 continue
             destination = managed_store.source_cache(cache, source)
-            old = destination
-            if not old.is_file() and source.get("legacyName"):
-                old = legacy_cache / subscriptions.cache_key({**source, "name": source["legacyName"]})
+            old = managed_store.subscription_cache(destination, legacy_cache, source)
             candidate = scratch / source["id"]
             entry = {"name": source["id"], "url": source["url"]}
-            doc = subscriptions.download(entry, candidate, timeout=25, size_limit=16 * 1024**2) if refresh else None
+            metadata = {}
+            doc = (subscriptions.download(entry, candidate, timeout=25, size_limit=16 * 1024**2, details=metadata)
+                   if refresh else None)
             if doc is not None:
-                staged.append((candidate, destination))
+                staged.append((candidate, destination, metadata))
             else:
                 doc = subscriptions.load_source(old, source["id"]) if old.is_file() else None
                 if refresh:
@@ -126,6 +126,7 @@ class ManagedControl:
         self.directory = DATA / "panel"
         self.state_path = self.directory / "managed.json"
         self.health_path = self.directory / "node-health.json"
+        self.patrol_path = self.directory / "patrol.json"
         self.official_path = self.directory / "official-rules.json"
         self.journal = self.directory / ".managed-publish.json"
         self.cache = self.directory / "source-cache"
@@ -194,13 +195,11 @@ class ManagedControl:
             if "url" in body:
                 subscriptions.checked_url(body["url"])
                 return {"name": managed_store.label(body.get("name", (source or {}).get("name"))),
-                        "url": body["url"]}, None
+                        "url": body["url"]}, None, None
             if source is None:
                 raise ValueError("source not found")
-            saved = managed_store.source_cache(self.cache, source)
-            if not saved.is_file() and source.get("legacyName"):
-                saved = self.subscription_cache / subscriptions.cache_key({**source, "name": source["legacyName"]})
-            return source, saved
+            base = managed_store.source_cache(self.cache, source)
+            return source, managed_store.subscription_cache(base, self.subscription_cache, source), base
 
     def _official(self, refresh):
         if refresh or not self.official_path.is_file():
@@ -360,11 +359,16 @@ class ManagedControl:
                 if self.state is not state:
                     raise RuntimeError("Panel settings changed while preparing the candidate configuration")
                 self._publish(candidate, private, config, next_state, live=not initial)
-                for source, destination in [(official_candidate, self.official_path), *staged, *staged_rules]:
+                for source, destination in [(official_candidate, self.official_path), *staged_rules]:
                     try:
                         atomic_copy(source, destination)
                     except OSError:
                         LOG.warning("Routing was published; retaining the prior cache for %s", destination.name)
+                for source, destination, metadata in staged:
+                    try:
+                        subscriptions.cache_download(source, destination, metadata)
+                    except OSError:
+                        LOG.warning("Routing was published; could not save the subscription snapshot")
 
     def nodes(self, auto_fallback):
         with self.lock:
@@ -420,17 +424,74 @@ class ManagedControl:
             jobs.check(path, CACHE, binary=binary)
             return self._publish(path, None, config, next_state, live=True, disconnect=disconnect)
 
+    def _patrol_history(self):
+        try:
+            rounds = managed_store.read(self.patrol_path).get("rounds", [])
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, AttributeError):
+            LOG.warning("Could not read the previous patrol records")
+            return []
+        return [row for row in rounds if isinstance(row, dict)][-14:] if isinstance(rounds, list) else []
+
+    def _save_patrol(self, rounds):
+        try:
+            managed_store.write(self.patrol_path, {"rounds": rounds[-14:]})
+        except OSError:
+            LOG.warning("Could not save the latest patrol record")
+
     def health_check(self, binary, get_auto_fallback):
         pool = self.pool()
+        rounds = self._patrol_history()
+        last_switch = next((row for row in reversed(rounds) if row.get("action") == "switched"), None)
+        entry = {"at": subscriptions.timestamp(), "candidates": len(pool), "ok": 0, "unmeasured": 0}
+        rounds.append(entry)
         if not pool:
+            self._save_patrol(rounds)
             return
-        now, results = self._probe(binary, pool, active_id=self.state["activeId"])
+        active_id = self.state["activeId"]
+        active = managed_nodes.find_node(pool, active_id)
+        try:
+            now, results = self._probe(binary, pool, active_id=active_id)
+        except (RuntimeError, OSError, ValueError):
+            entry["unmeasured"] = len(pool)
+            self._save_patrol(rounds)
+            raise
+        if last_switch and last_switch.get("awaitingId") != active_id:
+            last_switch.pop("awaitingId", None)
         with self.lock:
             for node, delay, observed in results:
                 self.health.observe(node, delay, now=now, probe_available=observed)
+                entry["unmeasured"] += int(not observed)
+                entry["ok"] += int(observed and delay is not None)
+                if node.id == active_id and observed and delay is not None and last_switch and last_switch.get("awaitingId") == node.id:
+                    last_switch["confirmedAt"] = subscriptions.timestamp()
+                    last_switch.pop("awaitingId")
             managed_store.write(self.health_path, self.health.to_dict(pool))
-            decision = self.health.choose(pool, self.state["activeId"], get_auto_fallback(),
-                                          scores=self._scores(pool), now=now)
-            if decision is not None:
+            decision = self.health.choose(pool, active_id, get_auto_fallback(), scores=self._scores(pool), now=now)
+            if decision is None:
+                self._save_patrol(rounds)
+                return
+            entry.update(reason=decision.reason, previous=active.name if active else "")
+            if active and decision.reason == "hard-failure":
+                entry["failedAt"] = subscriptions.timestamp(self.health.failure_since(active))
+            attempted_at = subscriptions.timestamp()
+            try:
                 self.switch(binary, decision.node)
-                return decision.reason
+            except Exception:
+                entry.update(action="switch-failed", attempted=decision.node.name, attemptedAt=attempted_at)
+                self._save_patrol(rounds)
+                raise RuntimeError("Mihomo could not activate the candidate exit") from None
+            entry.update(action="switched", selected=decision.node.name, switchedAt=subscriptions.timestamp(),
+                         awaitingId=decision.node.id)
+            self._save_patrol(rounds)
+        # Confirm the newly installed node through the live core after publication.
+        try:
+            delay = managed_nodes.probe_node(decision.node.name, API, secret=self.secret)
+        except managed_nodes.ProbeUnavailable:
+            delay = None
+        if delay is not None:
+            entry["confirmedAt"] = subscriptions.timestamp()
+            entry.pop("awaitingId")
+            self._save_patrol(rounds)
+        return decision.reason
