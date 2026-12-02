@@ -6,7 +6,11 @@ import time
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
-WEB_URLS = {"github": "https://github.com/", "gemini": "https://gemini.google.com/app"}
+WEB_URLS = {
+    "github": "https://github.com/",
+    "gemini": "https://gemini.google.com/app",
+    "wikipedia": "https://www.wikipedia.org/",
+}
 GEMINI_SCRIPT = "https://gemini.gstatic.com/_/mss/boq-gemini-web-uiserver/_/js/"
 MAX_BODY_BYTES = 2 * 1024 * 1024
 HTML_TYPE = "text/html"
@@ -14,6 +18,9 @@ JS_TYPES = {"text/javascript", "application/javascript"}
 DESKTOP_USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+WIKIPEDIA_USER_AGENT = (
+    "Zashboard-Autofallback-Bot/1.0 (+https://github.com/He0xD4C0/zashboard-autofallback)"
 )
 
 
@@ -30,7 +37,7 @@ class GeminiBundle(HTMLParser):
             self.url = url
 
 
-def download(url, proxy_url, deadline, *, keep_body=False):
+def download(url, proxy_url, deadline, *, keep_body=False, user_agent=DESKTOP_USER_AGENT):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return None
@@ -40,7 +47,7 @@ def download(url, proxy_url, deadline, *, keep_body=False):
                 "curl", "--disable", "--silent", "--globoff", "--compressed",
                 "--proxy", proxy_url, "--noproxy", "", "--proto", "=https",
                 "--proto-redir", "=https", "--location", "--max-redirs", "6",
-                "--user-agent", DESKTOP_USER_AGENT, "--header", "Accept-Language: en-US,en;q=0.9",
+                "--user-agent", user_agent, "--header", "Accept-Language: en-US,en;q=0.9",
                 "--cookie", "", "--max-time", f"{remaining:.3f}",
                 "--max-filesize", str(MAX_BODY_BYTES),
                 "--output", "-" if keep_body else os.devnull,
@@ -72,15 +79,17 @@ def probe_web(platform, proxy_url, timeout_ms):
     if not proxy_url:
         raise ValueError("a node-specific proxy is required")
     deadline = time.monotonic() + timeout_ms / 1000
-    page = download(WEB_URLS[platform], proxy_url, deadline, keep_body=platform == "gemini")
+    url = WEB_URLS[platform]
+    user_agent = WIKIPEDIA_USER_AGENT if platform == "wikipedia" else DESKTOP_USER_AGENT
+    page = download(url, proxy_url, deadline, keep_body=platform == "gemini", user_agent=user_agent)
     if page is None:
         return None
     elapsed, page_url, media_type, body = page
     final = urlsplit(page_url)
     if media_type != HTML_TYPE:
         return None
-    if platform == "github":
-        return elapsed if final.hostname == "github.com" and final.path == "/" else None
+    if platform != "gemini":
+        return elapsed if final.hostname == urlsplit(url).hostname and final.path == "/" else None
     if final.hostname != "gemini.google.com" or final.path.rstrip("/") != "/app":
         return None
 

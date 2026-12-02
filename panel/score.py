@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rank nodes by web transfer time, connectivity and IP purity.
 
-Gemini and GitHub measure HTTPS transfers through a temporary Mihomo instance.
+Gemini, GitHub and Wikipedia measure HTTPS transfers through a temporary Mihomo instance.
 Gemini includes the public app document and a script referenced by that document.
 Connectivity platforms measure Mihomo URL-test latency. Failed attempts reduce
 the score on every platform. `median_ms` and `samples` report the measured time
@@ -50,7 +50,7 @@ PLATFORMS = {
     "google": ("https://www.google.com/generate_204", 0.03),
     "youtube": ("https://www.youtube.com/generate_204", 0.03),
     "x": ("https://x.com/", 0.05),
-    "wikipedia": ("https://www.wikipedia.org/", 0.02),
+    "wikipedia": (web_probe.WEB_URLS["wikipedia"], 0.02),
     "github": (web_probe.WEB_URLS["github"], 0.18),
     "reddit": ("https://www.reddit.com/", 0.02),
     "telegram": ("https://web.telegram.org/", 0.04),
@@ -98,7 +98,7 @@ DEFAULT_PREFER = ("jp",)
 
 WEIGHT_AVAIL, WEIGHT_LAT, WEIGHT_STAB = 0.5, 0.35, 0.15
 LAT_BEST, LAT_WORST = 100.0, 2000.0
-WEB_REFERENCE_MS = {"github": 1500, "gemini": 5000}
+WEB_REFERENCE_MS = {"github": 1500, "gemini": 5000, "wikipedia": 1500}
 WEB_WORKERS = 8
 
 GROUP_TYPES = {"Selector", "Fallback", "URLTest", "LoadBalance", "Relay"}

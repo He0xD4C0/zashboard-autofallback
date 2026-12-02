@@ -72,7 +72,8 @@ class PlatformTests(unittest.TestCase):
         args = SimpleNamespace(samples=2, threads=2, timeout=6000, web_timeout=15000)
 
         def download(platform, proxy, timeout):
-            self.assertEqual((platform, timeout), ("gemini", 15000))
+            self.assertIn(platform, ("gemini", "wikipedia"))
+            self.assertEqual(timeout, 15000)
             return {proxies["fast"]: 2000, proxies["slow"]: 4000}[proxy]
 
         with (
@@ -80,8 +81,10 @@ class PlatformTests(unittest.TestCase):
             patch.object(self.score.web_probe, "probe_web", side_effect=download),
             patch.object(self.score, "probe", return_value=100) as probe,
         ):
-            raw = self.score.measure(list(proxies), ["gstatic", "gemini"], args, "test")
+            raw = self.score.measure(list(proxies), ["gstatic", "gemini", "wikipedia"], args, "test")
         self.assertGreater(raw["fast"]["gemini"]["score"], raw["slow"]["gemini"]["score"])
+        self.assertEqual(raw["fast"]["wikipedia"], self.score.score_platform([2000, 2000], 1500))
+        self.assertEqual(raw["slow"]["wikipedia"], self.score.score_platform([4000, 4000], 1500))
         self.assertEqual(probe.call_count, 4)
         self.assertTrue(all(call.args[-1] == controller for call in probe.call_args_list))
 
@@ -96,6 +99,39 @@ class SitePlatformTests(unittest.TestCase):
 
 
 class WebProbeTests(unittest.TestCase):
+    def test_wikipedia_uses_an_identifiable_user_agent_and_requires_success(self):
+        url = web_probe.WEB_URLS["wikipedia"]
+        for status, expected in ((200, 750), (403, None)):
+            with self.subTest(status=status):
+                response = SimpleNamespace(returncode=0, stdout=b"",
+                                           stderr=f"{status}\t0.750\t29095\ttext/html\t{url}".encode())
+                with patch.object(web_probe.subprocess, "run", return_value=response) as run:
+                    self.assertEqual(web_probe.probe_web("wikipedia", "http://127.0.0.1:10000", 15000), expected)
+                command = run.call_args.args[0]
+                self.assertEqual(command[command.index("--user-agent") + 1], web_probe.WIKIPEDIA_USER_AGENT)
+                self.assertEqual(command[-1], url)
+
+    def test_wikipedia_rejects_unexpected_page_or_incomplete_content(self):
+        url = web_probe.WEB_URLS["wikipedia"]
+        cases = [
+            ("https://example.org/", "text/html", 29095),
+            (url + "login", "text/html", 29095),
+            (url, "application/json", 29095),
+            (url, "text/html", 256),
+            (url, "text/html", web_probe.MAX_BODY_BYTES + 1),
+        ]
+        for final_url, media_type, size in cases:
+            with self.subTest(final_url=final_url, media_type=media_type, size=size):
+                response = SimpleNamespace(returncode=0, stdout=b"",
+                                           stderr=f"200\t0.750\t{size}\t{media_type}\t{final_url}".encode())
+                with patch.object(web_probe.subprocess, "run", return_value=response):
+                    self.assertIsNone(web_probe.probe_web("wikipedia", "http://127.0.0.1:10000", 15000))
+
+    def test_wikipedia_treats_a_timeout_as_a_failed_sample(self):
+        timeout = web_probe.subprocess.TimeoutExpired("curl", 15)
+        with patch.object(web_probe.subprocess, "run", side_effect=timeout):
+            self.assertIsNone(web_probe.probe_web("wikipedia", "http://127.0.0.1:10000", 15000))
+
     def test_gemini_waits_for_the_page_and_referenced_bundle(self):
         proxy = "http://127.0.0.1:10000"
         bundle = web_probe.GEMINI_SCRIPT + "fixture"
