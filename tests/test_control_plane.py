@@ -118,6 +118,86 @@ class ControlPlaneTests(unittest.TestCase):
                                              "revision": initial["revision"]})
         self.assertEqual(self.main_path.read_bytes(), before)
 
+    def test_rule_preview_pins_the_downloaded_rules_and_requires_current_snapshot(self):
+        chosen = self.migrate()
+        self.addCleanup(self.panel.clear_rule_preview)
+        baseline = self.config()
+        state = self.panel.state
+        # Older installed state contains no compiler metadata.
+        self.panel._store({key: value for key, value in state.items()
+                           if key not in ("routingFingerprint", "ruleOrigins")})
+        self.panel.edit("subscriptions", {"action": "save-group", "name": "Next", "revision": 1})
+        self.assertIsNone(self.panel.check_rule_preview("old", {"revision": 2}))
+        overrides = ["DOMAIN,www.example.org,出口", "DOMAIN-SUFFIX,example.org,DIRECT"]
+        self.panel.edit("rules", {"action": "local-rules", "rules": overrides, "revision": 2})
+        self.assertTrue(self.panel.revisions()["rulesPending"])
+        with self.assertRaisesRegex(RuntimeError, "Preview the pending"):
+            self.panel.check_rule_preview("old", {"revision": 3})
+        reviewed = self.panel.preview_rules("old", 3)
+        payload = {"revision": 3, "previewId": reviewed["previewId"]}
+        self.assertTrue(reviewed["subscriptionsPending"])
+        self.assertEqual(reviewed["conflicts"], [{"first": 1, "second": 2, "target": "出口", "relation": "partial"}])
+        self.assertEqual(self.config(), baseline)
+        with self.assertRaisesRegex(RuntimeError, "stale"):
+            self.panel.check_rule_preview("newer-binary", payload)
+        newer = {**self.official, "mainland_domains": ["new.example"], "revision": "b" * 40}
+        with patch.object(self.panel, "_pick", return_value=chosen), \
+                patch.object(self.panel, "_official", return_value=(newer, None)) as upstream, \
+                patch.object(control_plane.reload, "reload", return_value=0), patch.object(self.panel, "_verify_live"), \
+                self.panel.apply_preview("old", payload) as chosen_preview:
+            self.panel.activate("old", revision=3, preview=chosen_preview)
+        upstream.assert_not_called()
+        self.assertEqual(self.config()["rule-providers"]["managed-mainland-domains"]["payload"],
+                         self.official["mainland_domains"])
+        self.assertEqual(self.config()["rules"], [row["rule"] for row in reviewed["rows"]])
+        self.assertFalse(self.panel.revisions()["rulesPending"])
+        with self.assertRaisesRegex(RuntimeError, "stale"):
+            self.panel.check_rule_preview("old", payload)
+
+    def test_preview_warns_about_rule_cache_and_rejects_stale_draft(self):
+        self.migrate()
+        self.addCleanup(self.panel.clear_rule_preview)
+        rule_url = "https://fixture.example/domains?token=private-token"
+        self.panel.edit("rules", {"action": "save-group", "name": "Example", "revision": 1})
+        group = self.panel.state["draft"]["rules"][0]
+        self.panel.edit("rules", {"action": "save-source", "groupId": group["id"], "name": "Domains",
+                                  "url": rule_url, "revision": 2})
+        source = self.panel.state["draft"]["rules"][0]["sources"][0]
+        destination = control_plane.managed_store.source_cache(self.panel.cache, source)
+        with patch.object(control_plane.rulesets, "get", side_effect=OSError("secret")):
+            with self.assertRaisesRegex(RuntimeError, "Domains has no usable cached rules"):
+                self.panel.preview_rules("old", 3)
+            destination.write_text("example.net")
+            reviewed = self.panel.preview_rules("old", 3)
+        self.assertEqual(reviewed["warnings"], [{"source": "Domains", "group": "Example"}])
+        self.assertNotIn("private-token", str(reviewed))
+        payload = {"revision": 3, "previewId": reviewed["previewId"]}
+        with patch.object(control_plane.time, "monotonic", return_value=self.panel._preview.expires + 1):
+            with self.assertRaisesRegex(RuntimeError, "expired"):
+                self.panel.check_rule_preview("old", payload)
+        state = self.panel.state
+        self.panel._store({**state, "routingFingerprint": "different"})
+        with self.assertRaisesRegex(RuntimeError, "stale"):
+            self.panel.check_rule_preview("old", payload)
+        self.panel.edit("rules", {"action": "local-rules", "rules": ["DOMAIN,new.example,DIRECT"], "revision": 3})
+        with self.assertRaisesRegex(RuntimeError, "settings changed"):
+            self.panel.check_rule_preview("old", {"revision": 3, "previewId": reviewed["previewId"]})
+
+    def test_local_validation_is_non_mutating_and_preserves_overlapping_rules(self):
+        self.migrate()
+        rules = ["DOMAIN-SUFFIX,example.org,DIRECT", "DOMAIN,app.example.org,出口",
+                 "DOMAIN,app.example.org,DIRECT", "IP-CIDR,192.0.2.0/24,DIRECT", "IP-CIDR,192.0.2.16/28,出口",
+                 "DOMAIN,app.example.org,DIRECT"]
+        self.panel.edit("rules", {"action": "local-rules", "rules": rules, "revision": 1})
+        for entry, code in [("DOMAIN,,DIRECT", "domain"), ("IP-CIDR,192.0.2.1/24,DIRECT", "cidr"),
+                            ("GEOIP,CN,DIRECT", "type"), ("DOMAIN,a.test,REJECT", "target")]:
+            result = self.panel.validate_local_rule({"revision": 2, "index": 2, "rule": entry})
+            self.assertEqual(result, {"valid": False, "error": code})
+        validation = self.panel.validate_local_rule({"revision": 2, "index": 2, "rule": rules[2]})
+        self.assertEqual([pair["relation"] for pair in validation["conflicts"]], ["covered", "same-condition", "duplicate"])
+        self.assertEqual(self.panel.revisions()["revision"], 2)
+        self.assertEqual(len(self.panel.listing("rules")["localRules"]), 6)
+
     def test_live_selection_replaces_only_the_active_node(self):
         self.migrate()
         before = self.config()

@@ -8,7 +8,7 @@
       :working="!!working"
       :read-error="readError || sourceError"
       :error="draftError"
-      @apply="apply"
+      :apply="apply"
       @retry="retry"
     />
     <p

@@ -85,9 +85,14 @@ Web 界面和 Mihomo API 共用容器的一个管理端口。通过宿主机或�
 
 规则来源支持公开 HTTPS 地址、`domain` 或 `ipcidr` 行为和 YAML、文本或 MRS 格式。本地覆盖支持 `DOMAIN`、`DOMAIN-SUFFIX`、`IP-CIDR` 和 `IP-CIDR6`，以每行一条规则配置 `DIRECT` 或 `出口`。规则下发失败时继续使用已验证的配置。
 
+GUI 中先在「合并预览」核对候选顺序，再点击「确认应用」。规则草稿和未发布的订阅草稿在同一次操作中发布。仅有订阅草稿时可直接应用。
+
 ```bash
-docker compose -f compose.example.yaml exec panel panelctl apply
+docker compose -f compose.example.yaml exec panel panelctl preview-rules
+docker compose -f compose.example.yaml exec panel panelctl apply --preview <previewId>
 ```
+
+`previewId` 位于预览结果的 `job.result` 中，有效期 10 分钟。纯订阅草稿可直接运行 `panelctl apply`。
 
 ### 旧版多节点内核模式
 

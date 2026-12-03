@@ -8,7 +8,7 @@
       :working="!!working"
       :read-error="readError || sourceError"
       :error="draftError"
-      @apply="apply"
+      :apply="apply"
       @retry="retry"
     />
 
@@ -40,6 +40,8 @@
       />
       <ManagedLocalRules
         :rules="source.localRules"
+        :conflicts="source.localConflicts ?? []"
+        :revision="source.revision"
         :unapplied-rules="source.unappliedLocalRules ?? []"
         :disabled="disabled"
         :mutate="saveLocalRules"

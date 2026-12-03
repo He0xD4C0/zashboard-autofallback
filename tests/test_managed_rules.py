@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from panel import managed_rules
+from panel import managed_rules, rule_preview
 
 
 OFFICIAL = {
@@ -55,6 +55,22 @@ class ManagedRuleTests(unittest.TestCase):
                             for provider in providers.values()))
         self.assertEqual(providers["managed-mainland-domains"]["payload"], ["+.bilibili.com", "+.bilibili.tv"])
         self.assertEqual(providers["managed-mainland-ips"]["payload"], ["223.5.5.0/24"])
+
+    def test_preview_reports_provider_content_without_spurious_moves(self):
+        group = {"id": "test", "name": "External", "target": "DIRECT", "domains": ["old.example"]}
+
+        def rows(external, overrides):
+            origins = []
+            config = managed_rules.compile_rules(OFFICIAL, [external], overrides, origins=origins)
+            return rule_preview.ordered_rows(config, origins)
+
+        original = rows(group, ["DOMAIN,kept.example,DIRECT"])
+        updated = rows({**group, "domains": ["new.example"]},
+                       ["DOMAIN,added.example,出口", "DOMAIN,kept.example,DIRECT"])
+        diff = rule_preview.changes(original, updated)
+        self.assertEqual([row["changes"] for row in diff], [["added"], ["added"], ["provider"]])
+        self.assertEqual(diff[-1]["before"]["providerCount"], diff[-1]["after"]["providerCount"])
+        self.assertEqual(diff[-1]["before"]["rule"], diff[-1]["after"]["rule"])
 
     def test_rejects_malformed_snapshot_and_unsupported_overrides(self):
         with self.assertRaisesRegex(ValueError, "official rules are empty"):

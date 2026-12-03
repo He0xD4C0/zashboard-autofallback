@@ -34,7 +34,7 @@ RULE_TASKS = {"rules", "local-rules", "official-rules"}
 PUBLIC = {"start", "stop", "restart", "upgrade", "rollback"} | RULE_TASKS
 TASKS = {"refresh", "score", "purity", "validate", "watchdog"}
 MANAGED_NODE_PROBE = "managed-probe-node"
-MANAGED_JOBS = {"apply", "managed-select", "managed-probe", MANAGED_NODE_PROBE}
+MANAGED_JOBS = {"apply", "preview-rules", "managed-select", "managed-probe", MANAGED_NODE_PROBE}
 
 
 def mixed_port_publication():
@@ -59,6 +59,7 @@ class Job:
     message: str = ""
     local_rules: list[str] | None = None
     payload: dict | None = None
+    result: dict | None = None
 
 
 class CoreManager:
@@ -154,6 +155,8 @@ class CoreManager:
                     raise KeyError(identifier)
                 result["job"] = {"id": identifier, "action": job.action, "status": job.status,
                                  "message": job.message}
+                if job.status == "ok" and job.result is not None:
+                    result["job"]["result"] = job.result
             return result
 
     def selection_request(self, path, method, body=None, origin=None):
@@ -240,6 +243,8 @@ class CoreManager:
             if action in ((TASKS - {"validate"}) | RULE_TASKS | MANAGED_JOBS) and self.phase != "running":
                 raise RuntimeError("Mihomo must be running for this task")
             if action == "apply":
+                self.managed.check_rule_preview(releases.executable(self.state["current"]), payload or {})
+            if action == "preview-rules":
                 managed_store.assert_revision(self.managed.state, payload or {})
             identifier = secrets.token_hex(8)
             self.jobs[identifier] = Job(action, version, skip_score, url, local_rules=local_rules, payload=payload)
@@ -435,10 +440,14 @@ class CoreManager:
 
     def execute_managed(self, job):
         binary = releases.executable(self.state["current"])
-        if job.action in {"apply", "refresh"}:
-            revision = job.payload["revision"] if job.action == "apply" else None
-            self.managed.activate(binary, revision=revision)
-            if job.action == "refresh" and not job.skip_score:
+        if job.action == "preview-rules":
+            job.result = self.managed.preview_rules(binary, job.payload["revision"])
+        elif job.action == "apply":
+            with self.managed.apply_preview(binary, job.payload) as preview:
+                self.managed.activate(binary, revision=job.payload["revision"], preview=preview)
+        elif job.action == "refresh":
+            self.managed.activate(binary)
+            if not job.skip_score:
                 if os.environ.get("PURITY_ENABLED", "1") == "1" and self.wait_task("purity", binary):
                     LOG.warning("Purity probe unavailable; scoring continues")
                 if self.wait_task("score", binary):
@@ -731,12 +740,13 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         subscription_request = path == "/autofallback/subscriptions"
         preview_request = False
+        validation_request = False
         policy_request = path == "/autofallback/policy"
         managed = self.server.core.managed
         actions = {
-            "/autofallback/core": (PUBLIC | {"apply"}) if managed else PUBLIC, "/internal/tasks": TASKS,
+            "/autofallback/core": (PUBLIC | {"apply", "preview-rules"}) if managed else PUBLIC, "/internal/tasks": TASKS,
             "/autofallback/subscriptions": (managed_store.GROUP_ACTIONS if managed else subscriptions.MUTATIONS) | {"preview"},
-            "/autofallback/rules": managed_store.GROUP_ACTIONS | {"local-rules"} if managed else None,
+            "/autofallback/rules": managed_store.GROUP_ACTIONS | {"local-rules", "validate-local-rule"} if managed else None,
             "/autofallback/nodes": {"select", "mode", "interval", "probe"} if managed else None,
         }.get(path)
         if actions is None and not policy_request:
@@ -763,8 +773,11 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict) or not isinstance(body.get("action"), str) or body["action"] not in actions:
                 raise ValueError("unknown Panel action")
             preview_request = subscription_request and body["action"] == "preview"
+            validation_request = path == "/autofallback/rules" and body["action"] == "validate-local-rule"
             if preview_request:
                 result = self.server.core.preview_subscription(body)
+            elif validation_request:
+                result = managed.validate_local_rule(body)
             elif managed and path in {"/autofallback/subscriptions", "/autofallback/rules"}:
                 self.server.core.edit_managed(path.rsplit("/", 1)[1], body)
                 identifier = None
@@ -794,7 +807,7 @@ class Handler(BaseHTTPRequestHandler):
                 error = "could not save subscription pool"
             self.send_json(500, {"error": error})
         else:
-            if preview_request:
+            if preview_request or validation_request:
                 self.send_json(200, result)
             else:
                 self.send_json(202 if identifier else 200, {"job": identifier})

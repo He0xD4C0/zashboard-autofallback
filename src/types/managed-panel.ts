@@ -94,6 +94,7 @@ export type ManagedRevision = {
   revision: number
   activeRevision: number
   pending: boolean
+  rulesPending?: boolean
 }
 
 export type ManagedSourceState = ManagedRevision & {
@@ -104,6 +105,7 @@ export type ManagedRulesState = ManagedSourceState & {
   source?: string | null
   officialRevision?: string | null
   localRules: string[]
+  localConflicts?: LocalRuleConflict[]
   unappliedLocalRules?: string[]
 }
 
@@ -167,3 +169,40 @@ export type ManagedNodeChange =
   | { action: 'probe'; id?: string }
   | { action: 'mode'; enabled: boolean }
   | { action: 'interval'; seconds: number }
+
+export type LocalRuleConflict = {
+  first: number
+  second: number
+  target: RuleTarget
+  relation: 'duplicate' | 'same-condition' | 'covered' | 'partial'
+}
+
+export type LocalRuleValidation =
+  | { valid: true; conflicts: LocalRuleConflict[] }
+  | { valid: false; error: 'syntax' | 'target' | 'domain' | 'cidr' | 'type' }
+
+export type RulePreviewRow = {
+  position: number
+  rule: string
+  target: string
+  kind: 'private' | 'local' | 'group' | 'builtin' | 'udp'
+  groupName?: string
+  localIndex?: number
+  providerCount?: number
+}
+
+export type RuleMergePreview = {
+  previewId: string
+  revision: number
+  activeRevision: number
+  ttlSeconds: number
+  subscriptionsPending: boolean
+  warnings: { source: string; group: string | null }[]
+  conflicts: LocalRuleConflict[]
+  rows: RulePreviewRow[]
+  diff: {
+    before: RulePreviewRow | null
+    after: RulePreviewRow | null
+    changes: ('added' | 'removed' | 'target' | 'provider' | 'moved')[]
+  }[]
+}

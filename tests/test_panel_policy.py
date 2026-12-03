@@ -149,6 +149,27 @@ class PanelPolicyTests(unittest.TestCase):
         }), (200, {"job": None}))
         self.assertFalse(self.request(path)[1]["autoFallback"])
 
+    def test_rule_publish_rejects_missing_preview_and_old_revision_over_http(self):
+        revision = self.enable_managed()
+        self.core.state["current"] = "v1.19.33"
+        managed = self.core.managed
+        managed._store({**managed.state, "published": managed.state["draft"]})
+        path = "/autofallback/rules"
+        self.assertEqual(self.request(path, "POST", {"action": "validate-local-rule",
+                                                     "index": 0, "rule": "DOMAIN,,DIRECT",
+                                                     "revision": revision}),
+                         (200, {"valid": False, "error": "domain"}))
+        self.request(path, "POST", {"action": "local-rules", "rules": ["DOMAIN,test.example,DIRECT"],
+                                    "revision": revision})
+        self.assertTrue(self.request("/autofallback/core")[1]["rulesPending"])
+        self.assertTrue(self.request("/autofallback/subscriptions")[1]["rulesPending"])
+        for payload in ({"revision": revision + 1}, {"revision": revision, "previewId": "old"},
+                        {"revision": revision + 1, "previewId": "unknown"}):
+            with self.subTest(payload=payload), self.assertRaises(HTTPError) as rejected:
+                self.request("/autofallback/core", "POST", {"action": "apply", **payload})
+            self.assertEqual(rejected.exception.code, 409)
+        self.assertIsNone(self.core.active)
+
     def test_mode_and_interval_can_change_during_background_health_round(self):
         revision = self.enable_managed(default_interval="600")
         path = "/autofallback/nodes"

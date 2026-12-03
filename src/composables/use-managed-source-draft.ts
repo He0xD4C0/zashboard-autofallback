@@ -78,9 +78,9 @@ export function useManagedSourceDraft<Kind extends ManagedSourceKind>(kind: Kind
     return result
   }
 
-  function apply() {
-    if (canApply.value)
-      void submitManaged('publish', managedCoreUrl, { action: 'apply', revision: revision.value })
+  async function apply(previewId?: string, expectedRevision?: number) {
+    if (!canApply.value || (expectedRevision !== undefined && revision.value !== expectedRevision)) return false
+    return submitManaged('publish', managedCoreUrl, { action: 'apply', revision: revision.value, previewId })
   }
 
   watch(

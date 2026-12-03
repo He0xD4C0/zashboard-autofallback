@@ -182,22 +182,45 @@ class MihomoWatchdogTests(unittest.TestCase):
                 self.assertLessEqual(switched, confirmed)
                 self.assertNotIn("awaitingId", latest)
 
-                rule = f"DOMAIN,{host},DIRECT"
-                panel.edit("rules", {"action": "local-rules", "rules": [rule],
-                                     "revision": panel.revisions()["revision"]})
-                self.assertTrue(panel.revisions()["pending"])
-                self.assertEqual(request("/service"), (200, b"backup"))
-                panel.activate(MIHOMO_TEST_BIN, revision=panel.revisions()["revision"])
-                self.assertFalse(panel.revisions()["pending"])
-                self.assertIn(rule, yaml.safe_load(config.read_text())["rules"])
-                self.assertEqual(request("/service"), (200, b"direct"))
+                exception = f"DOMAIN,{host},出口"
+                parent = "DOMAIN-SUFFIX,fixture.test,DIRECT"
+                cleanup.callback(panel.clear_rule_preview)
 
-                panel.edit("rules", {"action": "local-rules", "rules": [], "revision": panel.revisions()["revision"]})
-                self.assertEqual(request("/service"), (200, b"direct"))
-                panel.activate(MIHOMO_TEST_BIN, revision=panel.revisions()["revision"])
-                self.assertFalse(panel.revisions()["pending"])
-                self.assertNotIn(rule, yaml.safe_load(config.read_text())["rules"])
-                self.assertEqual(request("/service"), (200, b"backup"))
+                def review_then_publish(overrides, target, relation=None):
+                    panel.edit("rules", {"action": "local-rules", "rules": overrides,
+                                         "revision": panel.revisions()["revision"]})
+                    revision = panel.revisions()["revision"]
+                    before = request("/service")
+                    document = panel.preview_rules(MIHOMO_TEST_BIN, revision)
+                    self.assertEqual(request("/service"), before)
+                    if relation:
+                        self.assertEqual(document["conflicts"][0]["relation"], relation)
+                    with panel.apply_preview(MIHOMO_TEST_BIN, {"revision": revision,
+                                                               "previewId": document["previewId"]}) as preview:
+                        panel.activate(MIHOMO_TEST_BIN, revision=revision, preview=preview)
+                    self.assertFalse(panel.revisions()["pending"])
+                    expected = [row["rule"] for row in document["rows"]]
+                    self.assertEqual(expected, yaml.safe_load(config.read_text())["rules"])
+                    live = read_controller("/rules")["rules"]
+                    self.assertEqual(len(live), len(expected))
+                    for position, (rule, line) in enumerate(zip(live, expected), 1):
+                        kind, _, payload = line.removesuffix(",no-resolve").rpartition(",")[0].partition(",")
+                        with self.subTest(position=position):
+                            self.assertEqual(rule["type"].lower(), kind.replace("-", "").lower())
+                            if kind == "AND":
+                                payload = (payload.replace("),(", ") && (")
+                                           .replace("RULE-SET,", "RuleSet,")
+                                           .replace("(NOT,((DOMAIN-REGEX,.+)))", "(NOT,(!(DomainRegex,.+)))")
+                                           .replace(",no-resolve", ""))
+                            self.assertEqual(rule["payload"].lower(), payload.lower())
+                            self.assertEqual(rule["proxy"], document["rows"][position - 1]["target"])
+                    self.assertEqual(request("/service"), (200, target))
+                    return document
+
+                review_then_publish([exception, parent], b"backup", "partial")
+                changed = review_then_publish([parent, exception], b"direct", "covered")
+                self.assertTrue(any("moved" in row["changes"] for row in changed["diff"]))
+                review_then_publish([], b"backup")
                 self.assertFalse(panel.journal.exists())
 
     def test_native_failover_and_observation_preserve_unpinned_selection(self):

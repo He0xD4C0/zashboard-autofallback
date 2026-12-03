@@ -29,7 +29,7 @@ def request(path, body=None):
 def main():
     parser = argparse.ArgumentParser(description="Manage the Mihomo core in Panel")
     commands = parser.add_subparsers(dest="action", required=True)
-    for name in sorted(PUBLIC | TASKS | {"status", "apply"}):
+    for name in sorted(PUBLIC | TASKS | {"status", "apply", "preview-rules"}):
         command = commands.add_parser(name)
         if name == "upgrade":
             command.add_argument("version", help="official release tag, e.g. v1.19.33")
@@ -37,6 +37,8 @@ def main():
             command.add_argument("url", help="public HTTPS URL of a Clash ruleset YAML")
         if name == "local-rules":
             command.add_argument("file", help="one Mihomo rule per line, or - to read stdin")
+        if name == "apply":
+            command.add_argument("--preview", help="previewId returned by preview-rules")
         if name == "refresh":
             command.add_argument("--skip-score", action="store_true", help="refresh subscriptions and rules only")
     args = parser.parse_args()
@@ -55,8 +57,10 @@ def main():
             payload["rules"] = content.splitlines()
         if args.action == "refresh":
             payload["skipScore"] = args.skip_score
-        if args.action == "apply":
+        if args.action in {"apply", "preview-rules"}:
             payload["revision"] = request(path).get("revision")
+        if args.action == "apply" and args.preview:
+            payload["previewId"] = args.preview
         job = request("/internal/tasks" if args.action in TASKS else path, payload)["job"]
         while True:
             state = request(f"{path}?job={job}")

@@ -9,14 +9,16 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import quote
 
 import yaml
 
 from panel import (exit_verification, jobs, make_probe_config, managed_nodes, managed_rules, managed_store,
-                   merge, rulesets, score, subscriptions)
+                   merge, rule_preview, rulesets, score, subscriptions)
 from panel.runtime import API, ARTIFACTS, CACHE, CONFIG, DATA, PROBE_CONFIG, PROBE_DIR, RUNTIME, atomic_copy, controller
 from tools import reload, rules
 
@@ -38,11 +40,12 @@ def outside_mainland(networks):
     return result
 
 
-def production_config(base, node, official, groups, overrides):
+def production_config(base, node, routing):
+    official = routing.official
     document = deepcopy(base)
     for key in ("proxy-providers", "sub-rules", "rule-providers"):
         document.pop(key, None)
-    document.update(managed_rules.compile_rules(official, groups, overrides))
+    document.update(routing.config)
     document["proxies"] = [node.proxy]
     document["proxy-groups"] = [{"name": merge.EXIT_GROUP, "type": "select", "proxies": [node.name]}]
     document["geo-auto-update"] = False
@@ -100,7 +103,7 @@ def _rules_sources(document, cache, scratch, binary):
     for group in document["rules"]:
         if not group["enabled"]:
             continue
-        data = {"name": group["name"], "target": group["target"], "domains": [], "ips": []}
+        data = {"id": group["id"], "name": group["name"], "target": group["target"], "domains": [], "ips": []}
         for source in group["sources"]:
             if not source["enabled"]:
                 continue
@@ -111,9 +114,10 @@ def _rules_sources(document, cache, scratch, binary):
                 entries = managed_rules.parse_source(target, source["behavior"], source["format"], binary)
                 staged.append((target, saved))
             except (OSError, RuntimeError, ValueError):
-                if not saved.is_file():
+                try:
+                    entries = managed_rules.parse_source(saved, source["behavior"], source["format"], binary)
+                except (OSError, RuntimeError, ValueError):
                     raise RuntimeError(f"Ruleset {source['name']} has no usable cached rules") from None
-                entries = managed_rules.parse_source(saved, source["behavior"], source["format"], binary)
                 errors[source["id"]] = "Source unavailable; using the last successful download"
             data["domains" if source["behavior"] == "domain" else "ips"].extend(entries)
         if data["domains"] or data["ips"]:
@@ -132,6 +136,8 @@ class ManagedControl:
         self.journal = self.directory / ".managed-publish.json"
         self.cache = self.directory / "source-cache"
         self.secret = secret
+        self._preview = None
+        self._preview_timer = None
         self.subscription_pool = subscription_pool
         self.subscription_cache = subscription_cache
         self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -181,7 +187,29 @@ class ManagedControl:
 
     def listing(self, kind):
         with self.lock:
-            return managed_store.listing(self.state, kind, self.cache, self.subscription_cache)
+            result = managed_store.listing(self.state, kind, self.cache, self.subscription_cache)
+            if kind == "rules":
+                result["localConflicts"] = managed_rules.local_conflicts(managed_rules.validate_overrides(result["localRules"]))
+            return result
+
+    def validate_local_rule(self, body):
+        with self.lock:
+            managed_store.assert_revision(self.state, body)
+            overrides = managed_rules.validate_overrides(self.state["draft"]["localRules"])
+            index = body.get("index")
+            if type(index) is not int or not 0 <= index <= len(overrides):
+                raise ValueError("invalid rule index")
+            entry = body.get("rule")
+            if not isinstance(entry, str) or not entry.strip() or len(entry) > 2048 or any(ord(c) < 32 for c in entry):
+                return {"valid": False, "error": "syntax"}
+            try:
+                normalized = managed_rules.normalize_override(entry.strip())
+            except managed_rules.InvalidRule as exc:
+                return {"valid": False, "error": exc.code}
+            overrides[index:index + 1] = [normalized]
+            conflicts = [pair for pair in managed_rules.local_conflicts(overrides)
+                         if index + 1 in (pair["first"], pair["second"])]
+            return {"valid": True, "conflicts": conflicts}
 
     def edit(self, kind, body):
         with self.lock:
@@ -192,6 +220,7 @@ class ManagedControl:
             else:
                 managed_store.update_groups(draft, kind, body)
             if draft != self.state["draft"]:
+                self.clear_rule_preview()
                 self._store({**self.state, "revision": self.state["revision"] + 1, "draft": draft})
 
     def preview_entry(self, body):
@@ -216,6 +245,96 @@ class ManagedControl:
                     raise RuntimeError("MetaCubeX official rules are unavailable") from None
                 return managed_store.read(self.official_path), "MetaCubeX source unavailable; using the verified rules"
         return managed_store.read(self.official_path), None
+
+    def _prepare_routing(self, binary, scratch, draft, refresh):
+        official, warning = self._official(refresh)
+        groups, errors, staged = _rules_sources(draft, self.cache, scratch, binary)
+        warnings = []
+        if warning:
+            errors["official"] = warning
+            warnings.append({"source": "MetaCubeX", "group": None})
+        for group in draft["rules"]:
+            for source in group["sources"]:
+                if source["id"] in errors:
+                    warnings.append({"source": source["name"], "group": group["name"]})
+        origins = []
+        config = managed_rules.compile_rules(official, groups, draft["localRules"], origins=origins)
+        return rule_preview.Routing(official, config, origins, warnings, errors, staged)
+
+    def clear_rule_preview(self, expected=None):
+        with self.lock:
+            if expected is not None and self._preview is not expected:
+                return
+            preview, self._preview = self._preview, None
+            if preview is not None:
+                preview.directory.cleanup()
+            if self._preview_timer is not None:
+                self._preview_timer.cancel()
+                self._preview_timer = None
+
+    def preview_rules(self, binary, revision):
+        with self.lock:
+            state = self.state
+            managed_store.assert_revision(state, {"revision": revision})
+        directory = tempfile.TemporaryDirectory(prefix="managed-rules-preview-")
+        try:
+            current = rules.read_config(CONFIG)
+            before = rule_preview.ordered_rows(
+                current, state.get("ruleOrigins") or rule_preview.legacy_origins(current, state["published"]),
+            )
+            routing = self._prepare_routing(binary, Path(directory.name), state["draft"], True)
+            after = rule_preview.ordered_rows(routing.config, routing.origins)
+            with self.lock:
+                if self.state is not state:
+                    raise RuntimeError("Panel settings changed while preparing the preview")
+                self.clear_rule_preview()
+                preview = rule_preview.Preview(
+                    secrets.token_hex(16), revision, state["activeRevision"], state.get("routingFingerprint"),
+                    binary, time.monotonic() + rule_preview.PREVIEW_TTL, directory, routing,
+                )
+                self._preview = preview
+                timer = threading.Timer(rule_preview.PREVIEW_TTL, self.clear_rule_preview, args=(preview,))
+                timer.daemon = True
+                self._preview_timer = timer
+                timer.start()
+            return {
+                "previewId": preview.id, "revision": revision, "activeRevision": preview.active_revision,
+                "ttlSeconds": rule_preview.PREVIEW_TTL,
+                "subscriptionsPending": state["draft"]["subscriptions"] != state["published"]["subscriptions"],
+                "warnings": routing.warnings, "conflicts": managed_rules.local_conflicts(state["draft"]["localRules"]),
+                "rows": [row for _, row in after], "diff": rule_preview.changes(before, after),
+            }
+        except Exception:
+            directory.cleanup()
+            raise
+
+    def check_rule_preview(self, binary, body):
+        with self.lock:
+            managed_store.assert_revision(self.state, body)
+            token = body.get("previewId")
+            if token is None and not managed_store.rules_pending(self.state):
+                return None
+            preview = self._preview
+            if not token:
+                raise RuntimeError("Preview the pending rule changes before applying")
+            if (not preview or token != preview.id or preview.revision != body["revision"]
+                    or preview.active_revision != self.state["activeRevision"] or preview.binary != binary
+                    or preview.fingerprint != self.state.get("routingFingerprint") or time.monotonic() >= preview.expires):
+                raise RuntimeError("Routing preview is stale or expired; generate a new preview")
+            return preview
+
+    @contextmanager
+    def apply_preview(self, binary, body):
+        with self.lock:
+            preview = self.check_rule_preview(binary, body)
+            if preview is not None:
+                self._preview = None
+                self.clear_rule_preview()
+        try:
+            yield preview
+        finally:
+            if preview is not None:
+                preview.directory.cleanup()
 
     def _prepare(self, binary, scratch, config, pool):
         candidate = scratch / CONFIG.name
@@ -313,7 +432,7 @@ class ManagedControl:
         ready.sort(key=lambda item: (item[0] != retained, -scores.get(item[0].id, 0), item[1]))
         return ready[0][0]
 
-    def activate(self, binary, *, revision=None, initial=False):
+    def activate(self, binary, *, revision=None, initial=False, preview=None):
         with tempfile.TemporaryDirectory(prefix=".managed-", dir=ARTIFACTS) as directory:
             scratch = ARTIFACTS / directory
             state = self.state
@@ -325,7 +444,6 @@ class ManagedControl:
             if revision is not None:
                 managed_store.assert_revision(state, {"revision": revision})
             draft = state["draft"] if initial or revision is not None else state["published"]
-            official, warning = self._official(not initial)
             tagged, errors, staged = _node_sources(draft, self.cache, self.subscription_cache, scratch, not initial)
             pool = managed_nodes.build_pool(tagged)
             current = managed_nodes.find_node(self.pool(), state["activeId"])
@@ -346,27 +464,25 @@ class ManagedControl:
             if not pool:
                 raise RuntimeError("At least one eligible node is required")
             chosen = chosen or self._pick(binary, pool, current)
-            groups, rule_errors, staged_rules = _rules_sources(draft, self.cache, scratch, binary)
-            errors.update(rule_errors)
-            if warning:
-                errors["official"] = warning
-            config = production_config(merge.startup_config(merge.read_startup_template()), chosen, official,
-                                       groups, draft["localRules"])
+            routing = preview.routing if preview else self._prepare_routing(binary, scratch, draft, not initial)
+            errors.update(routing.errors)
+            config = production_config(merge.startup_config(merge.read_startup_template()), chosen, routing)
             candidate, private = self._prepare(binary, scratch, config, pool)
             next_state = {**state, "published": draft, "candidates": [node.to_dict() for node in pool],
                           "activeId": chosen.id, "exitVerification": None,
-                          "officialRevision": official.get("revision"), "lastErrors": errors}
+                          "officialRevision": routing.official.get("revision"), "lastErrors": errors,
+                          "routingFingerprint": rule_preview.fingerprint(routing.config), "ruleOrigins": routing.origins}
             if initial or revision is not None:
                 next_state["activeRevision"] = state["revision"]
             if initial:
                 next_state["preferredId"] = chosen.id if os.environ.get("PANEL_MIGRATION_ACTIVE") else None
             official_candidate = scratch / self.official_path.name
-            managed_store.write(official_candidate, official)
+            managed_store.write(official_candidate, routing.official)
             with self.lock:
                 if self.state is not state:
                     raise RuntimeError("Panel settings changed while preparing the candidate configuration")
                 self._publish(candidate, private, config, next_state, live=not initial)
-                for source, destination in [(official_candidate, self.official_path), *staged_rules]:
+                for source, destination in [(official_candidate, self.official_path), *routing.staged]:
                     try:
                         atomic_copy(source, destination)
                     except OSError:

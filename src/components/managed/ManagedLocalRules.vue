@@ -11,6 +11,7 @@
 
     <ol v-else class="divide-y divide-base-300">
       <li v-for="(rule, index) in rules" :key="index" class="flex flex-wrap items-center gap-2 py-2">
+        <span class="text-sm tabular-nums">{{ index + 1 }}</span>
         <code class="min-w-40 flex-1 break-all text-sm">{{ rule }}</code>
         <button type="button" class="btn btn-ghost btn-xs" :disabled="disabled || !!draft || index === 0"
           :aria-label="t('managedMoveUp', { name: rule })" @click="move(index, index - 1)">↑</button>
@@ -22,6 +23,7 @@
         <button type="button" class="btn btn-ghost btn-xs text-error" :disabled="disabled || !!draft" @click="remove(index)">
           {{ t('delete') }}
         </button>
+        <ManagedRuleConflicts class="basis-full" :conflicts="conflictsByRow.get(index + 1) ?? []" />
       </li>
     </ol>
 
@@ -31,9 +33,11 @@
         <p :id="inputId + '-hint'" class="text-sm">{{ t('managedRuleTargetHint', { targets: ruleTargets.join(' / ') }) }}</p>
         <input :id="inputId" ref="ruleInput" v-model.trim="draft.rule" class="input input-bordered w-full font-mono"
           name="rule" placeholder="DOMAIN-SUFFIX,example.com,DIRECT" autocomplete="off" spellcheck="false"
-          :aria-describedby="inputId + '-hint' + (showTargetError ? ' ' + inputId + '-error' : '')"
-          :aria-invalid="showTargetError" maxlength="2048" required @blur="checked = true" @invalid="checked = true" />
-        <p v-if="showTargetError" :id="inputId + '-error'" class="text-error text-sm">{{ t('managedRuleUnsupportedTarget', { target }) }}</p>
+          :aria-describedby="inputId + '-hint' + (showError ? ' ' + inputId + '-error' : '')"
+          :aria-invalid="showError" maxlength="2048" required @blur="checked = true" @invalid="checked = true" />
+        <p v-if="showError" :id="inputId + '-error'" class="text-error text-sm" role="status">{{ fieldError }}</p>
+        <p v-if="validationError" class="text-error text-sm" role="status">{{ validationError }}</p>
+        <ManagedRuleConflicts :conflicts="validation?.valid ? validation.conflicts : []" />
       </div>
       <button type="submit" class="btn btn-sm" :disabled="disabled || !!draftChanged">{{ t('save') }}</button>
       <button type="button" class="btn btn-ghost btn-sm" @click="draft = null">{{ t('cancel') }}</button>
@@ -49,42 +53,110 @@
 </template>
 
 <script setup lang="ts">
+import { managedCoreUrl } from '@/helper/managed-core'
+import { managedErrorMessage, requestManaged } from '@/composables/use-managed-core'
+import ManagedRuleConflicts from './ManagedRuleConflicts.vue'
+import type { LocalRuleConflict, LocalRuleValidation } from '@/types/managed-panel'
 import { ruleTargets } from '@/types/managed-panel'
-import { computed, ref, useId, useTemplateRef, watchEffect } from 'vue'
+import { computed, ref, useId, useTemplateRef, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{
   rules: string[]
+  conflicts: LocalRuleConflict[]
+  revision: number
   unappliedRules: string[]
   disabled: boolean
   mutate: (rules: string[]) => Promise<boolean>
 }>()
 const { t } = useI18n()
-const draft = ref<{ index: number; rule: string; previous: string | undefined } | null>(null)
-const draftChanged = computed(() => draft.value && props.rules[draft.value.index] !== draft.value.previous)
+const draft = ref<{ index: number; rule: string; previous: string | undefined; revision: number } | null>(null)
+const draftChanged = computed(() => draft.value && (props.revision !== draft.value.revision || props.rules[draft.value.index] !== draft.value.previous))
 const inputId = useId()
 const ruleInput = useTemplateRef<HTMLInputElement>('ruleInput')
 const checked = ref(false)
 const target = computed(() => draft.value?.rule.split(',')[2]?.trim() || '')
 const invalidTarget = computed(() => !!target.value && !ruleTargets.some((value) => value === target.value))
-const showTargetError = computed(() => invalidTarget.value &&
-  (checked.value || !ruleTargets.some((value) => value.startsWith(target.value))))
+const validation = ref<LocalRuleValidation>()
+const validationError = ref('')
+const fieldError = computed(() => {
+  if (invalidTarget.value) return t('managedRuleUnsupportedTarget', { target: target.value })
+  if (validation.value?.valid === false) return t('managedRuleError_' + validation.value.error)
+  return ''
+})
+const showError = computed(() => Boolean(fieldError.value) &&
+  (checked.value || (invalidTarget.value && !ruleTargets.some((value) => value.startsWith(target.value)))))
+const conflictsByRow = computed(() => {
+  const result = new Map<number, LocalRuleConflict[]>()
+  for (const pair of props.conflicts) {
+    for (const row of [pair.first, pair.second]) {
+      if (!result.has(row)) result.set(row, [])
+      result.get(row)?.push(pair)
+    }
+  }
+  return result
+})
+const validationUrl = new URL('rules', managedCoreUrl)
+let validationRequest: Promise<LocalRuleValidation> | undefined
+
+function validate(index: number, rule: string, revision: number) {
+  return requestManaged<LocalRuleValidation>(validationUrl, { action: 'validate-local-rule', index, rule, revision })
+}
+
+watch([() => draft.value?.rule, () => draft.value?.index, () => draft.value?.revision], ([rule, index, revision], _, onCleanup) => {
+  validation.value = undefined
+  validationError.value = ''
+  validationRequest = undefined
+  if (!rule || index === undefined || revision === undefined || invalidTarget.value) return
+  let current = true
+  const timer = window.setTimeout(() => {
+    validationRequest = validate(index, rule, revision)
+    void validationRequest.then(
+      result => { if (current) validation.value = result },
+      cause => { if (current) validationError.value = managedErrorMessage(cause) },
+    )
+  }, 250)
+  onCleanup(() => {
+    current = false
+    window.clearTimeout(timer)
+  })
+}, { flush: 'sync' })
+
 watchEffect(() => {
-  ruleInput.value?.setCustomValidity(invalidTarget.value ? t('managedRuleUnsupportedTarget', { target: target.value }) : '')
+  ruleInput.value?.setCustomValidity(fieldError.value)
 }, { flush: 'sync' })
 
 function edit(index = props.rules.length) {
   const previous = props.rules[index]
   checked.value = false
-  draft.value = { index, rule: previous ?? '', previous }
+  draft.value = { index, rule: previous ?? '', previous, revision: props.revision }
 }
 
+let saving = false
 async function save() {
+  checked.value = true
   const current = draft.value
-  if (!current?.rule || draftChanged.value || invalidTarget.value) return
-  const rules = [...props.rules]
-  rules[current.index] = current.rule
-  if (await props.mutate(rules) && draft.value === current) draft.value = null
+  if (saving || !current?.rule || draftChanged.value || invalidTarget.value) return
+  const rule = current.rule
+  saving = true
+  validationError.value = ''
+  try {
+    const result = validation.value ?? await validationRequest
+      ?? await validate(current.index, rule, current.revision)
+    if (draft.value !== current || current.rule !== rule || draftChanged.value) return
+    validation.value = result
+    if (!result.valid) return
+    const rules = [...props.rules]
+    rules[current.index] = rule
+    if (await props.mutate(rules) && draft.value === current) draft.value = null
+  } catch (cause) {
+    if (draft.value === current && current.rule === rule) {
+      validationRequest = undefined
+      validationError.value = managedErrorMessage(cause)
+    }
+  } finally {
+    saving = false
+  }
 }
 
 function move(from: number, to: number) {

@@ -9,10 +9,18 @@ import { serveDirectory } from './lib/static-server.mjs'
 const password = 'fixture-panel-password'
 const draftUrl = 'https://draft.invalid/sub?token=fixture-token'
 const newRule = 'DOMAIN,probe.example,出口'
+const parentRule = 'DOMAIN-SUFFIX,example,DIRECT'
 const requests = []
 let revision = 1
 let activeRevision = 1
-let rules = []
+let rules = [parentRule]
+let rulesPending = false
+let review
+function localConflicts(values) {
+  if (!(values.includes(parentRule) && values.includes(newRule))) return []
+  const parentFirst = values.indexOf(parentRule) < values.indexOf(newRule)
+  return [{ first: 1, second: 2, target: parentFirst ? 'DIRECT' : '出口', relation: parentFirst ? 'covered' : 'partial' }]
+}
 let conflict = true
 const subscriptions = [{
   id: 'initial', name: 'Initial', enabled: true, position: 0,
@@ -30,7 +38,7 @@ const candidates = ['A', 'B'].map((name, index) => ({
   health: index ? 'degraded' : 'healthy', latencyMs: 10 + index * 25,
   score: 50 - index, lastChecked: null, eligible: true,
 }))
-const revisions = () => ({ revision, activeRevision, pending: revision !== activeRevision })
+const revisions = () => ({ revision, activeRevision, pending: revision !== activeRevision, rulesPending })
 const json = (response, value, status = 200) => {
   response.writeHead(status, { 'Content-Type': 'application/json' })
   response.end(JSON.stringify(value))
@@ -54,9 +62,9 @@ const handleRequest = async (request, response) => {
   if (request.method === 'GET') {
     const snapshots = {
       core: { status: 'running', current: 'v1.19.33', previous: null, autoFallback: true, busy: false, message: '',
-        ...(job && { job: { id: job, status: 'ok', message: '' } }) },
+        ...(job && { job: { id: job, status: 'ok', message: '', result: job === 'rules-fixture' ? review : undefined } }) },
       subscriptions: { groups: subscriptions },
-      rules: { groups: ruleGroups, localRules: rules },
+      rules: { groups: ruleGroups, localRules: rules, localConflicts: localConflicts(rules) },
       nodes: { autoFallback: true, activeId: 'node-a', preferredId: null, nodes: candidates },
     }
     return json(response, { ...snapshots[kind], ...revisions() })
@@ -96,6 +104,7 @@ const handleRequest = async (request, response) => {
       return json(response, lastPreviewResult)
     }
     case 'save-group':
+      rulesPending = true
       ruleGroups.push({ id: 'rules-custom', name: change.name, target: change.target, enabled: true, position: 0, sources: [] })
       revision++
       break
@@ -106,15 +115,33 @@ const handleRequest = async (request, response) => {
       revision++
       break
     }
+    case 'validate-local-rule': {
+      if (change.rule.startsWith('IP-CIDR,')) return json(response, { valid: false, error: 'cidr' })
+      const next = [...rules]
+      next[change.index] = change.rule
+      return json(response, { valid: true, conflicts: localConflicts(next) })
+    }
     case 'local-rules':
       if (conflict) {
         conflict = false
         return json(response, { error: 'Fixture revision conflict' }, 409)
       }
+      rulesPending = true
       rules = change.rules
       revision++
       break
+    case 'preview-rules': {
+      const rows = rules.map((rule, index) => ({ rule, position: index + 3, kind: 'local', target: rule.split(',')[2] }))
+      review = {
+        previewId: 'review-' + revision, revision, activeRevision, ttlSeconds: 600,
+        subscriptionsPending: true, warnings: [], conflicts: localConflicts(rules), rows,
+        diff: rows.map(row => ({ before: null, after: row, changes: ['added'] })),
+      }
+      return json(response, { job: 'rules-fixture' }, 202)
+    }
     case 'apply':
+      if (rulesPending) assert.equal(change.previewId, review.previewId)
+      rulesPending = false
       activeRevision = revision
       return json(response, { job: 'publish-fixture' }, 202)
     case 'probe':
@@ -238,6 +265,11 @@ try {
     section('local-rules').querySelector('input').matches(':invalid')`, 'Unsupported rule target was not explained inline')
   await dom(`click('Save', section('local-rules'))`)
   assert.equal(requests.length, requestCountBeforeInvalid, 'Invalid rule was sent to the Panel')
+  const beforeInvalidCidr = requests.filter(r => r.action === 'local-rules').length
+  await dom(`const form = section('local-rules').querySelector('form');
+    fill(form.querySelector('input'), 'IP-CIDR,192.0.2.1/24,DIRECT'); click('Save', form)`)
+  await expect(`section('local-rules').innerText.includes('Enter a valid CIDR network')`, 'Invalid CIDR lacked a field error')
+  assert.equal(requests.filter(r => r.action === 'local-rules').length, beforeInvalidCidr)
   await dom(`const form = section('local-rules').querySelector('form');
     fill(form.querySelector('input'), ${JSON.stringify(newRule)}); click('Save', form)`)
   await expect('body().includes("Fixture revision conflict") && !button("Save", section("local-rules")).disabled', 'Rule conflict did not keep the editor usable')
@@ -248,14 +280,31 @@ try {
   await expect(`body().includes('Fixture revision conflict') && section('local-rules').querySelector('input').value === ${JSON.stringify(newRule)}`,
     'Returning to Rules management lost the conflict or the entered rule')
   await dom(`click('Save', section('local-rules'))`)
-  await expect(`body().includes(${JSON.stringify(newRule)}) && !button("Apply").disabled`, 'Pending rule draft did not load')
+  const reviewTitle = 'Merged routing preview'
+  await expect(`body().includes(${JSON.stringify(newRule)}) && button("Preview and apply")?.disabled === false`, 'Pending rule draft did not load')
   assert.equal(activeRevision, 1)
-  await dom(`click('Apply')`)
-  await expect(`body().includes('Active revision ${revision}') && !button('Apply')`, 'Apply did not update the active revision')
-
+  await dom(`click('Preview and apply')`)
+  await expect(`el('dialog[open]')?.innerText.includes(${JSON.stringify(reviewTitle)}) &&
+    el('dialog[open]').innerText.includes('The overlap matches DIRECT first') &&
+    el('dialog[open]').innerText.includes('This release includes the subscription draft.')`,
+    'Mobile preview did not show the original winner or subscription impact')
+  assert.equal(activeRevision, 1, 'Generating a preview published the draft')
+  await dom(`el('dialog[open] summary').click()`)
+  await expect(`el('dialog[open] table code')?.textContent === ${JSON.stringify(parentRule)}`, 'Full candidate order was not expandable')
+  await dom(`el('dialog[open] button[aria-label="Close"]').click()`)
+  await expect('!el("dialog[open]")', 'The preview did not close')
+  await dom(`section('local-rules').querySelectorAll('ol > li')[1].querySelector('button').click()`)
+  await expect(`section('local-rules').querySelector('ol > li code')?.textContent === ${JSON.stringify(newRule)}`, 'Moving the exception did not save the new order')
   await page.goto(`${origin}/#/traffic/subscriptions`)
-  await expect(`body().includes('Active revision ${revision}') && body().includes('draft.invalid') && !button('Apply')`,
-    'Publishing from Rules management did not activate the saved subscription draft')
+  await expect('button("Preview and apply")?.disabled === false', 'The subscription entry could bypass rule preview')
+  await page.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, mobile: false, deviceScaleFactor: 1 })
+  await dom(`click('Preview and apply')`)
+  await expect(`el('dialog[open]')?.innerText.includes('Rule 1 takes precedence on the overlap (出口)') &&
+    el('dialog[open]')?.innerText.includes('This release includes the subscription draft.')`, 'Desktop subscription preview did not show the new winner and both drafts')
+  await dom(`click('Confirm and apply', el('dialog[open]'))`)
+  await expect(`body().includes('Active revision ${revision}') && body().includes('draft.invalid') && !button('Preview and apply')`,
+    'Confirming from Subscriptions did not apply both drafts')
+  await page.call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 })
 
   await page.goto(`${origin}/#/system/core`)
   await expect('button("Restart core") && !section("subscriptions") && !section("local-rules")', 'Core controls did not have their own page')

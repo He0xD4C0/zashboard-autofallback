@@ -162,63 +162,116 @@ def validate_groups(groups):
     return normalized
 
 
-def validate_overrides(overrides):
-    normalized = []
-    for entry in _entries(overrides, "overrides"):
-        parts = [part.strip() for part in entry.split(",")]
-        if len(parts) < 3:
-            raise ValueError(f"invalid routing override: {entry}")
-        kind, value, target, *options = parts
-        kind = kind.upper()
-        if target not in TARGETS:
-            raise ValueError(f"unsupported target in override: {entry}")
-        if kind in {"DOMAIN", "DOMAIN-SUFFIX"} and not options:
+class InvalidRule(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def normalize_override(entry):
+    parts = [part.strip() for part in entry.split(",")]
+    if len(parts) < 3:
+        raise InvalidRule("syntax", f"invalid routing override: {entry}")
+    kind, value, target, *options = parts
+    kind = kind.upper()
+    if target not in TARGETS:
+        raise InvalidRule("target", f"unsupported target in override: {entry}")
+    if kind in {"DOMAIN", "DOMAIN-SUFFIX"} and not options:
+        try:
             value = _domain(value)
-            if value.startswith(("+.", ".")) or "*" in value:
-                raise ValueError(f"unexpected wildcard in override: {entry}")
-        elif kind in {"IP-CIDR", "IP-CIDR6"} and options in ([], ["no-resolve"]):
+        except ValueError as exc:
+            raise InvalidRule("domain", str(exc)) from exc
+        if value.startswith(("+.", ".")) or "*" in value:
+            raise InvalidRule("domain", f"unexpected wildcard in override: {entry}")
+    elif kind in {"IP-CIDR", "IP-CIDR6"} and options in ([], ["no-resolve"]):
+        try:
             network = _network(value)
-            kind = "IP-CIDR" if network.version == 4 else "IP-CIDR6"
-            value = str(network)
-            options = ["no-resolve"]
-        else:
-            raise ValueError(f"unsupported routing override: {entry}")
-        normalized.append(",".join([kind, value, target, *options]))
-    return normalized
+        except ValueError as exc:
+            raise InvalidRule("cidr", str(exc)) from exc
+        kind = "IP-CIDR" if network.version == 4 else "IP-CIDR6"
+        value = str(network)
+        options = ["no-resolve"]
+    else:
+        raise InvalidRule("type", f"unsupported routing override: {entry}")
+    return ",".join([kind, value, target, *options])
 
 
-def compile_rules(official, groups=(), overrides=()):
+def validate_overrides(overrides):
+    return [normalize_override(entry) for entry in _entries(overrides, "overrides")]
+
+
+def local_conflicts(overrides):
+    conditions = []
+    for rule in overrides:
+        kind, value, target, *_ = rule.split(",")
+        if kind.startswith("IP-CIDR"):
+            value = ipaddress.ip_network(value)
+        conditions.append((kind, value, target))
+
+    def covers(first, second):
+        kind, value, _ = first
+        other_kind, other, _ = second
+        if kind.startswith("IP-CIDR"):
+            return kind == other_kind and other.subnet_of(value)
+        if other_kind.startswith("IP-CIDR"):
+            return False
+        if kind == "DOMAIN":
+            return other_kind == kind and value == other
+        return value == other or other.endswith("." + value)
+
+    conflicts = []
+    for index, second in enumerate(conditions):
+        for earlier, first in enumerate(conditions[:index]):
+            before, after = covers(first, second), covers(second, first)
+            if not (before or after):
+                continue
+            relation = ("duplicate" if first[2] == second[2] else "same-condition") if before and after else (
+                "covered" if before else "partial"
+            )
+            conflicts.append({"first": earlier + 1, "second": index + 1, "target": first[2], "relation": relation})
+    return conflicts
+
+
+def compile_rules(official, groups=(), overrides=(), *, origins=None):
     """Return Mihomo config fragments with a single ordered routing list."""
     official = validate_official(official)
+    source_groups = groups
     groups = validate_groups(groups)
     overrides = validate_overrides(overrides)
     rules, providers = [], {}
 
-    def add_rule(predicate, target, *, no_resolve=False):
+    def add_rule(predicate, target, *, no_resolve=False, origin=None):
+        origin = origin or {"kind": "builtin"}
+        if origins is not None:
+            origins.append(origin)
         suffix = ",no-resolve" if no_resolve else ""
         rules.append(f"{predicate},{target}{suffix}")
         if target == EXIT:
             # Mihomo skips a matching rule if its adapter cannot carry UDP.
             rules.append(f"AND,((NETWORK,UDP),({predicate}{suffix})),REJECT")
+            if origins is not None:
+                origins.append({**origin, "kind": "udp"})
 
     def add_provider(name, behavior, payload):
         providers[name] = {"type": "inline", "behavior": behavior, "payload": payload}
         return f"RULE-SET,{name}"
 
-    add_rule(add_provider("managed-private-domains", "domain", official["private_domains"]), DIRECT)
-    add_rule(add_provider("managed-private-ips", "ipcidr", official["private_ips"]), DIRECT, no_resolve=True)
+    add_rule(add_provider("managed-private-domains", "domain", official["private_domains"]), DIRECT, origin={"kind": "private"})
+    add_rule(add_provider("managed-private-ips", "ipcidr", official["private_ips"]), DIRECT, no_resolve=True, origin={"kind": "private"})
 
-    for override in overrides:
+    for index, override in enumerate(overrides, 1):
         kind, value, target, *options = override.split(",")
-        add_rule(f"{kind},{value}", target, no_resolve=bool(options))
+        add_rule(f"{kind},{value}", target, no_resolve=bool(options),
+                 origin={"kind": "local", "localIndex": index})
 
     for index, group in enumerate(groups, 1):
+        origin = {"kind": "group", "groupId": source_groups[index - 1].get("id"), "groupName": group["name"]}
         if group["domains"]:
             predicate = add_provider(f"managed-group-{index}-domains", "domain", group["domains"])
-            add_rule(predicate, group["target"])
+            add_rule(predicate, group["target"], origin=origin)
         if group["ips"]:
             predicate = add_provider(f"managed-group-{index}-ips", "ipcidr", group["ips"])
-            add_rule(predicate, group["target"], no_resolve=True)
+            add_rule(predicate, group["target"], no_resolve=True, origin=origin)
 
     for host in PROBE_HOSTS:
         add_rule(f"DOMAIN,{host}", EXIT)
@@ -226,5 +279,8 @@ def compile_rules(official, groups=(), overrides=()):
     add_rule(add_provider("managed-mainland-domains", "domain", official["mainland_domains"]), DIRECT)
     mainland_ip = add_provider("managed-mainland-ips", "ipcidr", official["mainland_ips"])
     add_rule(f"AND,((NOT,((DOMAIN-REGEX,.+))),({mainland_ip},no-resolve))", DIRECT)
-    rules.extend([f"NETWORK,UDP,{EXIT}", "NETWORK,UDP,REJECT", f"MATCH,{EXIT}"])
+    for predicate, target in (("NETWORK,UDP", EXIT), ("NETWORK,UDP", "REJECT"), ("MATCH", EXIT)):
+        rules.append(f"{predicate},{target}")
+        if origins is not None:
+            origins.append({"kind": "builtin"})
     return {"rules": rules, "rule-providers": providers}

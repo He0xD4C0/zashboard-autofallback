@@ -49,10 +49,15 @@ def initial_state(document):
             "preferredId": None, "officialRevision": None, "lastErrors": {}}
 
 
+def rules_pending(state):
+    published = state["published"]
+    return published is not None and any(state["draft"][key] != published[key] for key in ("rules", "localRules"))
+
+
 def revision_fields(state):
     revision = state["revision"]
     active = state["activeRevision"]
-    return {"revision": revision, "activeRevision": active, "pending": revision != active}
+    return {"revision": revision, "activeRevision": active, "pending": revision != active, "rulesPending": rules_pending(state)}
 
 
 def assert_revision(state, body):
