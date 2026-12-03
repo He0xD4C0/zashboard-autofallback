@@ -15,7 +15,8 @@ from urllib.parse import quote
 
 import yaml
 
-from panel import jobs, make_probe_config, managed_nodes, managed_rules, managed_store, merge, rulesets, score, subscriptions
+from panel import (exit_verification, jobs, make_probe_config, managed_nodes, managed_rules, managed_store,
+                   merge, rulesets, score, subscriptions)
 from panel.runtime import API, ARTIFACTS, CACHE, CONFIG, DATA, PROBE_CONFIG, PROBE_DIR, RUNTIME, atomic_copy, controller
 from tools import reload, rules
 
@@ -137,6 +138,11 @@ class ManagedControl:
         self._recover()
         if self.state_path.is_file():
             self.state = managed_store.read(self.state_path)
+            check = self.state.get("exitVerification")
+            if check and check["status"] == "pending":
+                self._store({**self.state, "exitVerification": {
+                    **check, "status": "failed", "checkedAt": subscriptions.timestamp(), "reason": "interrupted",
+                }})
         else:
             try:
                 overrides = rulesets.editable_document().get("local-rules") or []
@@ -348,7 +354,8 @@ class ManagedControl:
                                        groups, draft["localRules"])
             candidate, private = self._prepare(binary, scratch, config, pool)
             next_state = {**state, "published": draft, "candidates": [node.to_dict() for node in pool],
-                          "activeId": chosen.id, "officialRevision": official.get("revision"), "lastErrors": errors}
+                          "activeId": chosen.id, "exitVerification": None,
+                          "officialRevision": official.get("revision"), "lastErrors": errors}
             if initial or revision is not None:
                 next_state["activeRevision"] = state["revision"]
             if initial:
@@ -387,7 +394,10 @@ class ManagedControl:
                                "health": "unknown" if unknown else ("healthy" if delay is not None else "unhealthy"),
                                "lastChecked": datetime.fromtimestamp(observation.at, timezone.utc).isoformat() if observation else None,
                                "eligible": delay is not None})
+            check = state.get("exitVerification")
             return {**self.revisions(), "activeId": state["activeId"], "preferredId": state["preferredId"],
+                    "exitVerification": ({key: value for key, value in check.items() if key != "previousPreferredId"}
+                                         if check else None),
                     "autoFallback": auto_fallback, "fallbackIntervalSeconds": self.health.interval_seconds,
                     "nodes": result}
 
@@ -408,21 +418,48 @@ class ManagedControl:
         if not observed:
             raise RuntimeError("The probe service did not return a result")
 
-    def switch(self, binary, node, *, preferred=False, disconnect=False):
+    def check_rollback(self, selection_id, target_id):
+        with self.lock:
+            check = self.state.get("exitVerification")
+            if not (check and check["selectionId"] == selection_id and check["status"] == "failed"
+                    and check["previousId"] == target_id and check["nodeId"] == self.state["activeId"]):
+                raise RuntimeError("The exit selection has changed; reload before switching back")
+
+    def switch(self, binary, node, *, preferred=False, disconnect=False, rollback_of=None):
+        message = None
         with self.lock, tempfile.TemporaryDirectory(prefix=".switch-node-", dir=ARTIFACTS) as directory:
-            config = rules.read_config(CONFIG)
-            next_state = {**self.state, "activeId": node.id}
+            previous = self.state["activeId"]
+            old_check = self.state.get("exitVerification") or {}
+            next_state = {**self.state, "activeId": node.id, "exitVerification": None}
             if preferred:
-                next_state["preferredId"] = node.id
-            if self.state["activeId"] == node.id:
+                if rollback_of is not None:
+                    self.check_rollback(rollback_of, node.id)
+                next_state["preferredId"] = old_check["previousPreferredId"] if rollback_of else node.id
+                check = {"nodeId": node.id, "selectionId": secrets.token_hex(16),
+                         "previousId": previous if previous != node.id else old_check.get("previousId"),
+                         "previousPreferredId": (self.state["preferredId"] if previous != node.id
+                                                 else old_check.get("previousPreferredId")),
+                         "status": "pending", "checkedAt": None, "reason": None}
+                next_state["exitVerification"] = check
+            if previous == node.id:
                 self._store(next_state)
-                return
-            config["proxies"] = [node.proxy]
-            config["proxy-groups"][0]["proxies"] = [node.name]
-            path = ARTIFACTS / directory / CONFIG.name
-            rules.atomic_text(path, rulesets.encode(config))
-            jobs.check(path, CACHE, binary=binary)
-            return self._publish(path, None, config, next_state, live=True, disconnect=disconnect)
+            else:
+                config = rules.read_config(CONFIG)
+                config["proxies"] = [node.proxy]
+                config["proxy-groups"][0]["proxies"] = [node.name]
+                path = ARTIFACTS / directory / CONFIG.name
+                rules.atomic_text(path, rulesets.encode(config))
+                jobs.check(path, CACHE, binary=binary)
+                message = self._publish(path, None, config, next_state, live=True, disconnect=disconnect)
+        if preferred:
+            reason = exit_verification.verify(node.name, self.secret)
+            with self.lock:
+                if self.state.get("exitVerification") == check:
+                    self._store({**self.state, "exitVerification": {
+                        **check, "status": "failed" if reason else "verified",
+                        "reason": reason, "checkedAt": subscriptions.timestamp(),
+                    }})
+        return message
 
     def _patrol_history(self):
         try:

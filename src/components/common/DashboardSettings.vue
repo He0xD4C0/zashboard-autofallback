@@ -30,31 +30,44 @@
       </div>
       <div class="settings-grid">
         <div class="setting-item">
-          <div class="setting-item-label">
+          <div
+            :id="`${settingsId}-uploadSettings`"
+            class="setting-item-label"
+          >
             {{ $t('uploadSettings') }}
           </div>
           <button
             :class="twMerge('btn btn-sm', isStorageSubmitting ? 'btn-disabled' : '')"
             :disabled="isStorageSubmitting"
+            type="button"
+            :aria-labelledby="`${settingsId}-uploadSettings`"
             @click="handlerClickUploadSettings"
           >
             <ArrowUpTrayIcon class="h-4 w-4" />
           </button>
         </div>
         <div class="setting-item">
-          <div class="setting-item-label">
+          <div
+            :id="`${settingsId}-syncSettings`"
+            class="setting-item-label"
+          >
             {{ $t('syncSettings') }}
           </div>
           <button
             :class="twMerge('btn btn-sm', isStorageSubmitting ? 'btn-disabled' : '')"
             :disabled="isStorageSubmitting"
+            type="button"
+            :aria-labelledby="`${settingsId}-syncSettings`"
             @click="handlerClickSyncSettings"
           >
             <ArrowDownTrayIcon class="h-4 w-4" />
           </button>
         </div>
         <div class="setting-item">
-          <div class="setting-item-label">
+          <div
+            :id="`${settingsId}-deleteUploadedSettings`"
+            class="setting-item-label"
+          >
             {{ $t('deleteUploadedSettings') }}
           </div>
           <button
@@ -62,6 +75,8 @@
               twMerge('btn btn-sm btn-error btn-soft', isStorageSubmitting ? 'btn-disabled' : '')
             "
             :disabled="isStorageSubmitting"
+            type="button"
+            :aria-labelledby="`${settingsId}-deleteUploadedSettings`"
             @click="handlerClickDeleteUploadedSettings"
           >
             <TrashIcon class="h-4 w-4" />
@@ -100,22 +115,32 @@
     </div>
     <div class="settings-grid">
       <div class="setting-item">
-        <div class="setting-item-label">
+        <div
+          :id="`${settingsId}-exportSettings`"
+          class="setting-item-label"
+        >
           {{ $t('exportSettings') }}
         </div>
         <button
           class="btn btn-sm"
+          type="button"
+          :aria-labelledby="`${settingsId}-exportSettings`"
           @click="exportSettings"
         >
           <ArrowUpTrayIcon class="h-4 w-4" />
         </button>
       </div>
       <div class="setting-item">
-        <div class="setting-item-label">
+        <div
+          :id="`${settingsId}-importFromFile`"
+          class="setting-item-label"
+        >
           {{ $t('importFromFile') }}
         </div>
         <button
           class="btn btn-sm"
+          type="button"
+          :aria-labelledby="`${settingsId}-importFromFile`"
           @click="importSettingsFromFile"
         >
           <ArrowDownTrayIcon class="h-4 w-4" />
@@ -128,7 +153,10 @@
     </div>
     <div class="settings-grid">
       <div class="setting-item max-sm:flex-col max-sm:items-start! max-sm:py-3">
-        <div class="setting-item-label shrink-0!">
+        <div
+          :id="`${settingsId}-importFromUrl`"
+          class="setting-item-label shrink-0!"
+        >
           {{ $t('importFromUrl') }}
         </div>
         <div class="flex items-center gap-2 max-sm:flex-wrap">
@@ -139,6 +167,8 @@
             />
             <button
               class="btn btn-sm join-item"
+              type="button"
+              :aria-labelledby="`${settingsId}-importFromUrl`"
               @click="importSettingsFromUrlHandler()"
             >
               <ArrowDownTrayIcon class="h-4 w-4" />
@@ -238,7 +268,7 @@ import {
   TrashIcon,
 } from '@heroicons/vue/24/outline'
 import { twMerge } from 'tailwind-merge'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DialogWrapper from './DialogWrapper.vue'
 import TextInput from './TextInput.vue'
@@ -250,6 +280,7 @@ withDefaults(
   { iconOnly: false },
 )
 
+const settingsId = useId()
 const inputRef = ref<HTMLInputElement>()
 const dashboardSettingsDialogShow = ref(false)
 const isStorageSubmitting = ref(false)

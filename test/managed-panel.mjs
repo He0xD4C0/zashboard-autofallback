@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { connectBrowser, waitFor } from './lib/cdp.mjs'
+import { connectBrowser, sleep, waitFor } from './lib/cdp.mjs'
 import { launchChrome } from './lib/chrome.mjs'
 import { DIST_DIR } from './lib/harness.mjs'
 import { findFreePort } from './lib/ports.mjs'
@@ -68,7 +68,9 @@ const handleRequest = async (request, response) => {
   assert.equal(change.revision, revision)
   switch (change.action) {
     case 'preview': {
-      const nodes = [{ name: 'Preview node', type: 'ss', delayMs: 9 }]
+      const nodes = Array.from({ length: 28 }, (_, i) => ({
+        name: `Preview node ${i + 1}`, type: 'ss', delayMs: 9,
+      }))
       if (change.url) return json(response, { name: change.name, source: 'fresh', nodes })
       const saved = subscriptions.find(group => group.id === change.groupId).sources.find(source => source.id === change.id)
       const checkedAt = new Date(Date.UTC(2026, 11, 1, 0, ++savedPreviewCount)).toISOString()
@@ -88,7 +90,7 @@ const handleRequest = async (request, response) => {
       saved.subscriptionMetadata = {
         lastSuccessAt: sourceCheckedAt,
         usage, usageRecorded: true,
-        lastPreview: { source, checkedAt, reachable: 1, total: 1 },
+        lastPreview: { source, checkedAt, reachable: nodes.length, total: nodes.length },
         lastAttempt: { status: 'ok', source, checkedAt, elapsedMs, issue: warning },
       }
       return json(response, lastPreviewResult)
@@ -264,6 +266,93 @@ try {
   await dom(`${fixtureBProbe}.click()`)
   assert.notEqual(await waitFor(() => requests.at(-1)?.action === 'probe', { timeout: 8000 }), null)
   assert.deepEqual(requests.at(-1), { kind: 'nodes', action: 'probe', id: 'node-b', revision })
+
+  const viewport = async (width, height, mobile) => {
+    await page.call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile })
+    await page.call('Emulation.setTouchEmulationEnabled', { enabled: mobile })
+  }
+  async function tap(x, y) {
+    await page.call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    await page.call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+  await page.goto(`${origin}/#/traffic/subscriptions`)
+  for (const [width, height, touch] of [[390, 844, true], [1440, 900, false]]) {
+    await viewport(width, height, touch)
+    for (const fraction of [0, 0.5, 1]) {
+      await clickVisible(testSaved, 'Could not open the saved preview')
+      await expect(`${preview}?.querySelectorAll('tbody tr').length === 28`, 'Long preview table missing')
+      const point = await dom(`
+        const dialog = ${preview}, close = ${closePreview}
+        const r = close.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2
+        const scroller = dialog.querySelector('[role="region"]')
+        if (!scroller || scroller.scrollHeight <= scroller.clientHeight) return null
+        const position = (scroller.scrollHeight - scroller.clientHeight) * ${fraction}
+        scroller.scrollTop = position
+        if (Math.abs(scroller.scrollTop - position) > 1) return null
+        if (!close.contains(document.elementFromPoint(x, y)) || dialog.scrollTop !== 0) return null
+        return [x, y]
+      `)
+      assert.ok(point, `Close button covered at ${fraction * 100}% on ${width}px`)
+      if (touch) await tap(...point)
+      else await page.click(...point)
+      await expect(`!${preview}`, 'One click at the fixed close button did not dismiss the table')
+    }
+  }
+
+  await viewport(844, 390, true)
+  await page.goto(`${origin}/#/monitor/diagnostics`)
+  await expect(`el('.sidebar nav a[aria-current="page"]')`, 'Missing landscape navigation')
+  for (const expanded of [false, true]) {
+    const toggle = `el('.sidebar button[aria-label="Toggle sidebar"]')`
+    if (expanded) {
+      const center = await dom(`const r = ${toggle}.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`)
+      await tap(...center)
+    }
+    await expect(`${toggle}.getAttribute('aria-expanded') === '${expanded}'`, 'Sidebar state mismatch')
+    for (const path of ['/monitor/diagnostics', '/monitor/logs', '/traffic/proxies', '/traffic/exits', '/system/settings']) {
+      const target = `el('.sidebar nav a[href="#${path}"]')`
+      const geometry = () => dom(`
+        const r = ${target}.getBoundingClientRect()
+        const nav = el('.sidebar nav').getBoundingClientRect()
+        const x = r.x + r.width / 2, y = r.y + r.height / 2
+        return { x, y, navTop: nav.top, navBottom: nav.bottom, navHeight: nav.height,
+          visible: ${target}.contains(document.elementFromPoint(x, y)) }
+      `)
+      const settledGeometry = async () => {
+        let last
+        const settled = await waitFor(async () => {
+          const current = await geometry()
+          const stable = last && current.x === last.x && current.y === last.y && current.navBottom === last.navBottom
+          last = current
+          return stable
+        }, { interval: 100, timeout: 3000 })
+        assert.notEqual(settled, null, 'Landscape navigation did not finish scrolling')
+        return last
+      }
+      let item = await settledGeometry()
+      assert(item.navHeight >= 3 * 44, 'Sidebar statistics crowded out the landscape navigation')
+      for (let i = 0; !item.visible && i < 8; i++) {
+        const movingUp = item.y < item.navTop
+        const startY = movingUp ? item.navTop + 20 : item.navBottom - 20
+        const offset = Math.abs(item.y - (item.navTop + item.navBottom) / 2)
+        const distance = (movingUp ? 1 : -1) * Math.min(item.navHeight - 40, offset)
+        await page.call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: item.x, y: startY }] })
+        for (let step = 1; step <= 6; step++) {
+          await page.call('Input.dispatchTouchEvent', {
+            type: 'touchMove', touchPoints: [{ x: item.x, y: startY + distance * step / 6 }],
+          })
+        }
+        // Pause before lifting the finger so the list stops on the intended row.
+        await sleep(200)
+        await page.call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        item = await settledGeometry()
+      }
+      assert(item.visible, `Could not reach ${path} by touch`)
+      await tap(item.x, item.y)
+      await expect(`location.hash === '#${path}'`, `Tapping ${path} did not navigate`)
+    }
+  }
+  console.log('Short landscape touch navigation and fixed preview close targets passed')
   console.log('Managed Panel browser smoke passed')
 } finally {
   browser?.close()

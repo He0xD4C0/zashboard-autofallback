@@ -31,11 +31,11 @@
     <dialog
       ref="previewDialog"
       :aria-labelledby="previewTitleId"
-      class="subscription-preview rounded-box border-base-300 bg-base-100 text-base-content m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto border p-0 shadow-xl"
+      class="subscription-preview rounded-box border-base-300 bg-base-100 text-base-content m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-2xl overflow-hidden border p-0 shadow-xl"
       @close="handlePreviewClose"
     >
       <header
-        class="border-base-300 bg-base-100 sticky top-0 flex items-start justify-between gap-3 border-b px-4 py-2"
+        class="border-base-300 flex items-start justify-between gap-3 border-b px-4 py-2"
       >
         <h1
           :id="previewTitleId"
@@ -57,7 +57,12 @@
           </button>
         </form>
       </header>
-      <div class="space-y-3 p-4">
+      <div
+        class="min-h-0 space-y-3 overflow-y-auto overscroll-contain p-4"
+        role="region"
+        :aria-labelledby="previewTitleId"
+        tabindex="0"
+      >
         <p role="status" class="text-sm">{{ previewStatus }}</p>
         <ManagedSubscriptionDetails
           :attempt="previewAttempt"
@@ -284,7 +289,8 @@ onDeactivated(() => {
 
 <style scoped>
 .subscription-preview:modal {
-  overscroll-behavior: contain;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
 }
 
 .subscription-preview::backdrop {

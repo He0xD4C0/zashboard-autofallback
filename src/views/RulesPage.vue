@@ -14,18 +14,15 @@
   <div
     v-else
     :class="
-      isRuleTable
+      isRuleTable || isVirtualScroller
         ? 'relative flex size-full flex-col overflow-hidden'
         : 'relative size-full overflow-x-hidden'
     "
     :style="isRuleTable ? padding : undefined"
   >
-    <template v-if="isRuleTable">
-      <RulesCtrl />
-      <RulesTable />
-    </template>
-    <template v-else-if="!isVirtualScroller">
-      <RulesCtrl />
+    <RulesCtrl class="shrink-0" />
+    <RulesTable v-if="isRuleTable && !noMatches" />
+    <template v-else-if="!isVirtualScroller && !noMatches">
       <div
         class="p-3"
         :style="padding"
@@ -61,13 +58,10 @@
       </div>
     </template>
     <VirtualScroller
-      v-else
+      v-else-if="isVirtualScroller"
       :data="renderRules"
       :size="44"
     >
-      <template v-slot:before>
-        <RulesCtrl />
-      </template>
       <template v-slot="{ item: rule }: { item: Rule }">
         <RuleCard
           :key="rule.payload"
@@ -80,7 +74,13 @@
 </template>
 
 <script setup lang="ts">
-import { renderRules, renderRulesProvider, rulesTabShow } from '@/store/rules'
+import {
+  matchingRuleCount,
+  renderRules,
+  renderRulesProvider,
+  rulesFilter,
+  rulesTabShow,
+} from '@/store/rules'
 import VirtualScroller from '@/components/common/VirtualScroller.vue'
 import RulesCtrl from '@/components/controls/RulesCtrl'
 import RuleCard from '@/components/rules/RuleCard.vue'
@@ -101,6 +101,7 @@ const expandedRule = ref<string | null>(null)
 provide('expandedRule', expandedRule)
 
 const isTrace = computed(() => rulesTabShow.value === RULE_TAB_TYPE.TRACE && can('routingTrace'))
+const noMatches = computed(() => Boolean(rulesFilter.value.trim()) && matchingRuleCount.value === 0)
 const isRuleTable = computed(() => ruleDisplayStyle.value === LIST_DISPLAY_STYLE.TABLE)
 const cardPadding = usePaddingForViews({
   offsetTop: 12,

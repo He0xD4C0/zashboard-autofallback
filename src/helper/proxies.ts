@@ -36,21 +36,20 @@ const filterProxyGroups = (groups: string[], respectHiddenGroups = true) => {
   return groups.filter(matchesGroup)
 }
 
-const getRenderProxyGroups = () => {
-  if (isEmpty(proxyMap.value)) {
-    return []
-  }
+const showGlobalChain = computed(
+  () => displayGlobalByMode.value && configs.value?.mode.toUpperCase() === GLOBAL,
+)
 
-  if (displayGlobalByMode.value) {
-    if (configs.value?.mode.toUpperCase() === GLOBAL) {
-      return filterProxyGroups(getProxyGroupChains(GLOBAL), false)
-    }
+const searchableGroups = computed(() => {
+  if (isEmpty(proxyMap.value)) return []
+  if (showGlobalChain.value) return getProxyGroupChains(GLOBAL)
+  if (displayGlobalByMode.value || !proxyMap.value[GLOBAL]) return proxyGroupList.value
+  return [...proxyGroupList.value, GLOBAL]
+})
 
-    return filterProxyGroups(proxyGroupList.value)
-  }
-
-  const globalGroups = proxyMap.value[GLOBAL] ? [GLOBAL] : []
-  return filterProxyGroups([...proxyGroupList.value, ...globalGroups])
+const inActiveFolder = (groups: string[]) => {
+  const folder = isProxyFolderModeActive.value && groupsInActiveFolder.value
+  return folder ? groups.filter((name) => folder.has(name)) : groups
 }
 
 const getRenderProxyProviders = () => {
@@ -69,7 +68,9 @@ const getRenderProxyProviders = () => {
 
 export const disableProxiesPageScroll = ref(false)
 
-export const renderProxyGroups = computed(getRenderProxyGroups)
+export const renderProxyGroups = computed(() =>
+  filterProxyGroups(searchableGroups.value, !showGlobalChain.value),
+)
 
 export const renderProxyProviders = computed(getRenderProxyProviders)
 
@@ -78,9 +79,11 @@ export const renderProxiesPageItems = computed(() => {
     return renderProxyProviders.value
   }
 
-  const groups = renderProxyGroups.value
-  if (!isProxyFolderModeActive.value) return groups
-  const filter = groupsInActiveFolder.value
-  if (!filter) return groups
-  return groups.filter((name) => filter.has(name))
+  return inActiveFolder(renderProxyGroups.value)
 })
+
+export const proxySearchTotal = computed(() =>
+  proxiesTabShow.value === PROXY_TAB_TYPE.PROVIDER
+    ? proxyProviederList.value.length
+    : inActiveFolder(searchableGroups.value).length,
+)

@@ -4,7 +4,7 @@ import { fetchRules, ruleProviderList, rules, updateRuleProvider } from '@/assem
 import { useCtrlsBar } from '@/composables/use-ctrls-bar'
 import { LIST_DISPLAY_STYLE, ROUTE_NAME, RULE_TAB_TYPE } from '@/constant'
 import { showNotification } from '@/helper/notification'
-import { rulesFilter, rulesTabShow } from '@/store/rules'
+import { matchingRuleCount, rulesFilter, rulesTabShow } from '@/store/rules'
 import {
   disconnectOnRuleDisable,
   displayLatencyInRule,
@@ -12,10 +12,11 @@ import {
   ruleDisplayStyle,
 } from '@/store/settings'
 import { ArrowPathIcon } from '@heroicons/vue/24/outline'
-import { computed, defineComponent, ref } from 'vue'
+import { computed, defineComponent, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import CtrlsBar from '../common/CtrlsBar.vue'
+import FilterResultStatus from '../common/FilterResultStatus.vue'
 import SegmentedControl from '../common/SegmentedControl.vue'
 import TextInput from '../common/TextInput.vue'
 import PageSettings from '../sidebar/PageSettings.vue'
@@ -24,6 +25,7 @@ export default defineComponent({
   name: 'RulesCtrl',
   setup() {
     const { t } = useI18n()
+    const searchId = useId()
     const isUpgrading = ref(false)
     const { isLargeCtrlsBar } = useCtrlsBar()
     const hasProviders = computed(() => {
@@ -109,6 +111,7 @@ export default defineComponent({
       const searchInput = !isTrace && (
         <TextInput
           class={isLargeCtrlsBar.value ? 'w-80' : 'w-32 flex-1'}
+          inputId={searchId}
           v-model={rulesFilter.value}
           placeholder={`${t('search')} | Regex`}
           clearable={true}
@@ -186,6 +189,20 @@ export default defineComponent({
       return (
         <CtrlsBar>
           {content}
+          {!isTrace && (
+            <FilterResultStatus
+              active={Boolean(rulesFilter.value.trim())}
+              inputId={searchId}
+              matches={matchingRuleCount.value}
+              total={counts[rulesTabShow.value]!()}
+              emptyMessage={t(
+                rulesTabShow.value === RULE_TAB_TYPE.PROVIDER
+                  ? 'noMatchingRuleProviders'
+                  : 'noMatchingRules',
+              )}
+              onClear={() => (rulesFilter.value = '')}
+            />
+          )}
           {pageSettings}
         </CtrlsBar>
       )

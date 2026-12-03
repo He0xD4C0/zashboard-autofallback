@@ -77,6 +77,8 @@ let fallbackIntervalSeconds = 300
 let activeId = 'node-a'
 let preferredId = null
 let selectJob = false
+let completeSelect = false
+let exitVerification = null
 let backgroundJob = false
 let probeRunning = false
 let completeProbe = false
@@ -178,10 +180,13 @@ async function handle(request, response) {
         } else if (job) {
           assert.equal(job, 'select-fixture')
           jobPolls.push(job)
-          const status = jobPolls.length === 1 ? 'running' : 'ok'
+          const status = completeSelect ? 'ok' : 'running'
           if (status === 'ok') {
-            activeId = preferredId = 'node-b'
-            selectJob = core.busy = false
+            const failed = exitVerification.nodeId === 'node-b'
+            Object.assign(exitVerification, {
+              status: failed ? 'failed' : 'verified', reason: failed ? 'tls' : null, checkedAt: now,
+            })
+            selectJob = core.nodeSelectionBusy = core.busy = false
           }
           core.job = { id: job, action: 'select', status, message: '' }
         }
@@ -194,6 +199,7 @@ async function handle(request, response) {
           fallbackIntervalSeconds,
           activeId,
           preferredId,
+          exitVerification,
           nodes: nodeCandidates,
         })
       case '/autofallback/subscriptions':
@@ -226,8 +232,17 @@ async function handle(request, response) {
     return json(response, { job: null })
   }
   assert.equal(change.action, 'select')
-  assert.equal(change.id, 'node-b')
   assert.equal(autoFallback, false)
+  if (change.rollbackOf) {
+    assert.equal(change.id, exitVerification.previousId)
+    assert.equal(change.rollbackOf, exitVerification.selectionId)
+  }
+  exitVerification = {
+    nodeId: change.id, previousId: change.id === activeId ? exitVerification?.previousId : activeId,
+    selectionId: 'selection-' + mutations.length,
+    status: 'pending', reason: null, checkedAt: null,
+  }
+  activeId = preferredId = change.id
   selectJob = true
   return json(response, { job: 'select-fixture' }, 202)
 }
@@ -528,7 +543,7 @@ try {
   completeProbe = true
   const zeroStatus = `document.getElementById((${zeroCard})?.getAttribute('aria-describedby'))`
   await expect(
-    `${cardOrderIs(['Rank zero', ...rankedNames.filter((name) => name !== 'Rank zero')])} && ${busyCards} === 0 && ${hasText(zeroStatus, 'Degraded')} && ${hasText(zeroStatus, '45 ms')} && (${zeroCard})?.closest('article')?.querySelector('time')?.getAttribute('datetime') === ${JSON.stringify(singleCheck)}`,
+    `${cardOrderIs(['Rank zero', ...rankedNames.filter((name) => name !== 'Rank zero')])} && ${busyCards} === 0 && ${hasText(zeroStatus, 'Probe degraded')} && ${hasText(zeroStatus, '45 ms')} && (${zeroCard})?.closest('article')?.querySelector('time')?.getAttribute('datetime') === ${JSON.stringify(singleCheck)}`,
     'Single-node completion did not clear progress, update measurements, and re-sort cards',
   )
   assert.deepEqual(
@@ -637,10 +652,22 @@ try {
   )
   await click(disconnect, 'Could not enable connection disconnection in the Proxies settings')
 
+  const exitCheck = within(picker, 'dd [role="status"]')
+  const switchBack = byText('button', 'Switch back to Fixture A', picker)
+  await expect(hasText(exitCheck, 'Not yet verified'), 'A node with no verification reported success')
+  nodeCandidates = nodeCandidates.map((node) => node.id === 'node-b'
+    ? { ...node, health: 'healthy', latencyMs: 104 } : node)
   await click(fixtureB, 'Fixture B card did not become selectable')
   await expect(
-    `${selected(fixtureB)} && !(${selected(fixtureA)})`,
-    'The selection job did not update the selected card',
+    `${selected(fixtureB)} && !(${selected(fixtureA)}) && ${hasText(exitCheck, 'Selected, verifying')}`,
+    'The newly selected node was not shown while the exit request was still pending',
+  )
+  completeSelect = true
+  await expect(
+    `${hasText(fixtureB, 'Probe passed')} && ${hasText(fixtureB, '104 ms')} &&
+      ${hasText(exitCheck, 'Verification failed')} && ${hasText(exitCheck, 'TLS handshake')} &&
+      (${exitCheck}).querySelector('time')?.dateTime === ${JSON.stringify(now)} && Boolean(${switchBack})`,
+    'A successful node probe hid the failed exit request, its cause, time, or rollback button',
   )
   assert.deepEqual(mutations[1], { action: 'select', id: 'node-b', disconnect: true, revision })
   assert.ok(jobPolls.length >= 2, 'Browser did not wait for the node selection job to finish')
@@ -658,7 +685,6 @@ try {
     'The selected card did not gain a distinct visible border',
   )
 
-  backgroundJob = true
   await page.reload()
   await expect(
     `location.hash === '#/traffic/proxies' && ${selected(fixtureB)} && (${autoSwitch()})?.checked === false`,
@@ -666,19 +692,48 @@ try {
   )
   assert.equal(mutations.length, 2, 'Reload should only read the saved selection')
 
+  await expect(hasText(exitCheck, 'Verification failed'), 'Reload dropped the failed verification')
+  completeSelect = false
+  await click(disconnect, 'Could not turn on disconnect before verifying the same exit')
+  await click(byText('button', 'Verify current exit', picker), 'Could not recheck the failed active node')
+  await expect(`${hasText(exitCheck, 'Selected, verifying')} && !(${switchBack})`, 'Recheck did not start')
+  completeSelect = true
+  await expect(
+    `(${switchBack})?.disabled === false && ${hasText(exitCheck, 'Verification failed')}`,
+    'The failed recheck lost its previous exit',
+  )
+  assert.deepEqual(mutations[2], { action: 'select', id: 'node-b', disconnect: false, revision })
+  await click(switchBack, 'The failed verification did not allow switching back')
+  await expect(
+    `${selected(fixtureA)} && ${hasText(exitCheck, 'Verified')} && !(${switchBack})`,
+    'Rolling back did not verify the restored exit',
+  )
+  assert.deepEqual(mutations[3], {
+    action: 'select', id: 'node-a', revision, disconnect: true, rollbackOf: 'selection-3',
+  })
+
+  // Another client changes the exit. A result for the previous exit must not be reused.
+  exitVerification = { ...exitVerification, nodeId: 'node-b' }
+  backgroundJob = true
+  await page.reload()
+  await expect(
+    `${selected(fixtureA)} && ${hasText(exitCheck, 'Not yet verified')} && !(${switchBack}) &&
+      Boolean(${byText('button', 'Verify current exit', picker)})`,
+    'An unverified preferred exit inherited another result or lost its verification control',
+  )
   await click(autoSwitch(), 'A background health check prevented enabling automatic failover')
   await expect(
     `(${autoSwitch()})?.checked && (${fixtureA})?.matches(':disabled, [aria-disabled="true"]')`,
     'Automatic mode did not return or manual selection was still enabled',
   )
-  assert.deepEqual(mutations[2], { action: 'mode', enabled: true, revision })
+  assert.deepEqual(mutations[4], { action: 'mode', enabled: true, revision })
   backgroundJob = false
   await page.reload()
   await expect(
-    `(${autoSwitch()})?.checked && ${selected(fixtureB)}`,
+    `(${autoSwitch()})?.checked && ${selected(fixtureA)}`,
     'Automatic mode and the current card did not persist after reload',
   )
-  assert.equal(mutations.length, 3, 'Reload should only read the saved automatic mode')
+  assert.equal(mutations.length, 5, 'Reload should only read the saved automatic mode')
 
   await expect(
     `(${checkInterval})?.value === '300'`,
@@ -687,11 +742,11 @@ try {
   await replaceInput(checkInterval, '420', 'Could not focus the fallback interval')
   await click(byText('button', 'Save', desktopSettings), 'Could not save the fallback interval')
   assert.notEqual(
-    await waitFor(() => mutations.length === 4),
+    await waitFor(() => mutations.length === 6),
     null,
     'Fallback interval did not reach the Panel',
   )
-  assert.deepEqual(mutations[3], { action: 'interval', seconds: 420, revision })
+  assert.deepEqual(mutations[5], { action: 'interval', seconds: 420, revision })
   await page.reload()
   await expect(
     `(${checkInterval})?.value === '420'`,
@@ -716,7 +771,7 @@ try {
   })
   await page.reload()
   await expect(
-    `location.hash === '#/traffic/proxies' && ${selected(fixtureB)}`,
+    `location.hash === '#/traffic/proxies' && ${selected(fixtureA)}`,
     'Previously saved same-origin backend did not open the managed Proxies page',
   )
   assert.equal(
@@ -744,7 +799,7 @@ try {
   )
   await page.goto(`${origin}/#/core#managed-nodes`)
   await expect(
-    `location.hash === '#/traffic/proxies' && ${selected(fixtureB)}`,
+    `location.hash === '#/traffic/proxies' && ${selected(fixtureA)}`,
     'Old Core node anchor did not open the Proxies page',
   )
 
@@ -778,7 +833,7 @@ try {
   })
   await page.goto(`${origin}/#/traffic/proxies`)
   await expect(
-    `location.hash === '#/traffic/proxies' && ${selected(fixtureB)}`,
+    `location.hash === '#/traffic/proxies' && ${selected(fixtureA)}`,
     'Could not open Proxies before checking reauthentication',
   )
   await page.reload()
@@ -790,7 +845,7 @@ try {
   await replaceInput(setupPassword, password, 'Could not enter the new password')
   await click(setupSubmit, 'Could not sign in with the new password')
   await expect(
-    `location.hash === '#/traffic/proxies' && ${selected(fixtureB)}`,
+    `location.hash === '#/traffic/proxies' && ${selected(fixtureA)}`,
     'Renewed credentials did not return to the requested Proxies page',
   )
   assert.equal(
@@ -1153,6 +1208,33 @@ try {
     `(${ruleTableRegion}).scrollLeft > 0 && document.documentElement.scrollWidth <= innerWidth`,
     'Keyboard scrolling did not move the rule table independently of the narrow page',
   )
+  for (const [path, message] of [
+    ['/traffic/rules', 'No matching rules'],
+    ['/traffic/exits', 'No matching proxy groups'],
+  ]) {
+    await page.goto(origin + '/#' + path)
+    const filter = query(path === '/traffic/rules' ? 'input[placeholder="Search | Regex"]' : 'input[placeholder^="Search proxy"]')
+    await replaceInput(filter, 'unmatched-example-54321', 'Could not enter the search query')
+    await expect(
+      `[...document.querySelectorAll('p[role=status]')].some(el => el.textContent.includes(${JSON.stringify(message)}) && /0 matches out of [1-9]/.test(el.textContent))`,
+      'The narrow search did not distinguish zero matches from the total',
+    )
+    await click(byText('button', 'Clear search'), 'The narrow clear button was outside the viewport')
+    await expect(
+      `(${filter})?.value === '' && document.activeElement === (${filter})`,
+      'Clearing search did not return focus to the empty search field',
+    )
+  }
+  await page.goto(origin + '/#/system/settings')
+  await click(query('button[aria-label="Dashboard settings"]'), 'Could not open the dashboard configuration')
+  const configuration = await page.call('Accessibility.getFullAXTree')
+  for (const name of [
+    'Export settings to file', 'Import settings from file',
+    'Upload settings to core', 'Delete uploaded settings from core',
+  ]) {
+    assert.equal(configuration.nodes.filter((n) => n.role?.value === 'button' && n.name?.value === name).length, 1,
+      'Missing or ambiguous configuration button: ' + name)
+  }
   await page.close()
   nodeCandidates = candidates
 

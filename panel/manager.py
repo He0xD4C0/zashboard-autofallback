@@ -322,6 +322,8 @@ class CoreManager:
                 raise ValueError("node not found")
             if action == "probe":
                 return self.submit(MANAGED_NODE_PROBE, payload=body)
+            if "rollbackOf" in body:
+                self.managed.check_rollback(body["rollbackOf"], node_id)
             managed_store.bool_field(body, "disconnect", False)
             return self.submit("managed-select", payload=body)
 
@@ -447,8 +449,11 @@ class CoreManager:
                 raise RuntimeError("candidate was removed")
             if self.settings["autoFallback"]:
                 raise RuntimeError("manual selection is locked while automatic fallback is enabled")
-            self.managed.require_healthy(binary, node)
-            job.message = self.managed.switch(binary, node, preferred=True, disconnect=job.payload.get("disconnect", False)) or ""
+            rollback_of = job.payload.get("rollbackOf")
+            if rollback_of is None and node.id != self.managed.state["activeId"]:
+                self.managed.require_healthy(binary, node)
+            job.message = self.managed.switch(binary, node, preferred=True, disconnect=job.payload.get("disconnect", False),
+                                              rollback_of=rollback_of) or ""
         elif job.action == MANAGED_NODE_PROBE:
             self.managed.probe_one(binary, job.payload["id"])
         else:

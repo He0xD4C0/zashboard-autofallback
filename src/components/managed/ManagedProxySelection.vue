@@ -16,6 +16,7 @@
       v-if="nodes"
       :state="nodes"
       :disabled="disabled"
+      :running="core?.status === 'running'"
       :testing-id="activeProbe?.scope === 'node' ? activeProbe.id : undefined"
       :disconnect-on-select="disconnect"
       @change="changeNode"
@@ -205,7 +206,7 @@ async function refresh() {
     if (stale()) return
     core.value = status
     const finished = status.job && status.job.status !== 'running'
-    if (!job.value || finished) {
+    if (!job.value || status.nodeSelectionBusy || finished) {
       const state = await request<ManagedNodesState>(managedNodesUrl)
       if (!Array.isArray(state.nodes) || !Number.isInteger(state.revision) ||
         state.nodes.some((node) => typeof node?.id !== 'string' || !node.id)) {
@@ -281,7 +282,7 @@ async function changeNode(change: ManagedNodeChange, inSettings = false) {
 
 onMounted(refresh)
 useIntervalFn(() => {
-  if (job.value || core.value?.activeProbe || Date.now() >= nextRefreshAt) void refresh()
+  if (job.value || core.value?.nodeSelectionBusy || core.value?.activeProbe || Date.now() >= nextRefreshAt) void refresh()
 }, 1500)
 onBeforeUnmount(() => {
   disposed = true

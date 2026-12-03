@@ -10,8 +10,12 @@ import {
 } from '@/assembly/proxies'
 import { useCtrlsBar } from '@/composables/use-ctrls-bar'
 import { PROXY_SORT_TYPE, PROXY_TAB_TYPE, ROUTE_NAME } from '@/constant'
-import { renderProxiesPageItems } from '@/helper/proxies'
-import { isProxyNodeSearchMode, toggleProxySearchMode } from '@/helper/proxy-search'
+import { proxySearchTotal, renderProxiesPageItems } from '@/helper/proxies'
+import {
+  isProxyNodeSearchMode,
+  proxySearchKeyword,
+  toggleProxySearchMode,
+} from '@/helper/proxy-search'
 import { getMinCardWidth } from '@/helper/utils'
 import { proxiesFilter, proxiesTabShow } from '@/store/proxies'
 import { isProxyFolderModeActive } from '@/store/proxy-folders'
@@ -43,6 +47,7 @@ import { computed, defineComponent, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import CtrlsBar from '../common/CtrlsBar.vue'
+import FilterResultStatus from '../common/FilterResultStatus.vue'
 import SegmentedControl from '../common/SegmentedControl.vue'
 import SelectInput from '../common/SelectInput.vue'
 import TextInput from '../common/TextInput.vue'
@@ -57,6 +62,7 @@ export default defineComponent({
     const isAllLatencyTesting = ref(false)
     const entryManagerModel = ref(false)
     const cardWidthId = useId()
+    const searchId = useId()
     const { isLargeCtrlsBar } = useCtrlsBar()
     const handlerClickUpdateAllProviders = async () => {
       if (isUpgrading.value) return
@@ -224,6 +230,7 @@ export default defineComponent({
             )}
           </button>
           <TextInput
+            inputId={searchId}
             v-model={proxiesFilter.value}
             placeholder={searchPlaceholder}
             clearable={true}
@@ -368,10 +375,25 @@ export default defineComponent({
         <CtrlsBar solid={foldersUiVisible.value}>
           {content}
           <div class="px-2 pb-2">
-            <RouterLink class="btn btn-ghost btn-sm min-h-11" to={{ name: ROUTE_NAME.exitPreferences }}>
+            <RouterLink
+              class="btn btn-ghost btn-sm min-h-11"
+              to={{ name: ROUTE_NAME.exitPreferences }}
+            >
               {t('exitPreferences')}
             </RouterLink>
           </div>
+          <FilterResultStatus
+            active={Boolean(proxySearchKeyword.value)}
+            inputId={searchId}
+            matches={renderProxiesPageItems.value.length}
+            total={proxySearchTotal.value}
+            emptyMessage={t(
+              proxiesTabShow.value === PROXY_TAB_TYPE.PROVIDER
+                ? 'noMatchingProxyProviders'
+                : 'noMatchingGroups',
+            )}
+            onClear={() => (proxiesFilter.value = '')}
+          />
           {pageSettings}
         </CtrlsBar>
       )

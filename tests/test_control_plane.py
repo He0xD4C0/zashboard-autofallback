@@ -69,6 +69,7 @@ class ControlPlaneTests(unittest.TestCase):
         cleanup.enter_context(patch.object(control_plane.merge, "API_SECRET", "fixture"))
         cleanup.enter_context(patch.object(control_plane.managed_rules, "fetch_official", return_value=self.official))
         cleanup.enter_context(patch.object(control_plane.subscriptions, "download", return_value=None))
+        self.exit_verification = cleanup.enter_context(patch.object(control_plane.exit_verification, "verify", return_value=None))
         self.check_configs = cleanup.enter_context(patch.object(control_plane.jobs, "check"))
         cleanup.enter_context(patch.dict(os.environ, {"PANEL_MIGRATION_ACTIVE": "preferred"}))
         self.panel = self.open_panel()
@@ -133,6 +134,53 @@ class ControlPlaneTests(unittest.TestCase):
         self.assertEqual(self.probe_path.read_bytes(), probe)
         self.assertEqual(self.open_panel().state["preferredId"], first.id)
         self.assertEqual(len(self.panel.pool()), 2)
+
+    def test_failed_https_switch_can_restore_the_previous_exit_and_preference(self):
+        previous = self.migrate()
+        first = self.panel.pool()[0]
+        self.panel._store({**self.panel.state, "preferredId": None})
+        def failed_request(name, secret):
+            self.assertEqual(self.panel.nodes(False)["exitVerification"]["status"], "pending")
+            return "tls"
+
+        self.exit_verification.side_effect = failed_request
+        with patch.object(control_plane.reload, "reload", return_value=0), patch.object(self.panel, "_verify_live"):
+            self.panel.switch("fixture", first, preferred=True)
+            result = self.open_panel().nodes(False)
+            self.assertEqual((result["activeId"], result["preferredId"]), (first.id, first.id))
+            failure = result["exitVerification"]
+            self.assertEqual((failure["nodeId"], failure["previousId"], failure["reason"], failure["status"]),
+                             (first.id, previous.id, "tls", "failed"))
+            self.assertTrue(failure["checkedAt"])
+            self.assertNotIn("previousPreferredId", failure)
+            self.panel.switch("fixture", first, preferred=True)
+            retry = self.panel.nodes(False)["exitVerification"]
+            self.assertNotEqual(retry["selectionId"], failure["selectionId"])
+            self.assertEqual(retry["previousId"], previous.id)
+            with self.assertRaisesRegex(RuntimeError, "selection has changed"):
+                self.panel.switch("fixture", previous, preferred=True, rollback_of=failure["selectionId"])
+            self.exit_verification.side_effect = None
+            self.panel.switch("fixture", previous, preferred=True, rollback_of=retry["selectionId"])
+            restored = self.panel.nodes(False)
+            self.assertEqual((restored["activeId"], restored["preferredId"]), (previous.id, None))
+            self.assertEqual(restored["exitVerification"]["status"], "verified")
+            with self.assertRaisesRegex(RuntimeError, "selection has changed"):
+                self.panel.check_rollback(retry["selectionId"], previous.id)
+            self.panel.switch("fixture", first)
+            self.assertIsNone(self.panel.nodes(False)["exitVerification"])
+
+    def test_interrupted_verification_is_recoverable_after_panel_restart(self):
+        previous = self.migrate()
+        first = self.panel.pool()[0]
+        self.exit_verification.side_effect = KeyboardInterrupt
+        with (patch.object(control_plane.reload, "reload", return_value=0),
+              patch.object(self.panel, "_verify_live"), self.assertRaises(KeyboardInterrupt)):
+            self.panel.switch("fixture", first, preferred=True)
+        reopened = self.open_panel()
+        check = reopened.nodes(False)["exitVerification"]
+        self.assertEqual((check["status"], check["reason"], check["previousId"]),
+                         ("failed", "interrupted", previous.id))
+        reopened.check_rollback(check["selectionId"], previous.id)
 
     def test_running_health_round_uses_the_mode_saved_while_probing(self):
         active = self.migrate()

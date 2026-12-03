@@ -34,3 +34,9 @@ export const renderRulesProvider = computed(() => {
     return searchRegex.testAny([ruleProvider.name, ruleProvider.behavior, ruleProvider.vehicleType])
   })
 })
+
+export const matchingRuleCount = computed(() =>
+  rulesTabShow.value === RULE_TAB_TYPE.PROVIDER
+    ? renderRulesProvider.value.length
+    : renderRules.value.length,
+)

@@ -11,9 +11,13 @@
         :collapsed="isSidebarCollapsed"
       />
       <slot name="tools" />
-      <VerticalInfos v-if="isSidebarCollapsed && showStatisticsWhenSidebarCollapsed" />
-      <OverviewCarousel v-if="!isSidebarCollapsed" />
-      <SidebarStatistics v-if="!isSidebarCollapsed" />
+      <template v-if="hasRoomForStatistics">
+        <VerticalInfos v-if="isSidebarCollapsed && showStatisticsWhenSidebarCollapsed" />
+        <template v-if="!isSidebarCollapsed">
+          <OverviewCarousel />
+          <SidebarStatistics />
+        </template>
+      </template>
       <div
         class="flex shrink-0 items-center gap-2"
         :class="isSidebarCollapsed ? 'justify-center' : 'px-2'"
@@ -28,6 +32,7 @@
 <script setup lang="ts">
 import BackendVersion from '@/components/common/BackendVersion.vue'
 import { isSidebarCollapsed, showStatisticsWhenSidebarCollapsed } from '@/store/settings'
+import { useMediaQuery } from '@vueuse/core'
 import { twMerge } from 'tailwind-merge'
 import { ref } from 'vue'
 import OverviewCarousel from './OverviewCarousel.vue'
@@ -40,6 +45,7 @@ const emit = defineEmits<{
   transitionend: []
 }>()
 const sidebarRef = ref<HTMLDivElement>()
+const hasRoomForStatistics = useMediaQuery('(min-height: 36rem)')
 
 const handleTransitionEnd = (e: TransitionEvent) => {
   if (e.target !== sidebarRef.value || e.propertyName !== 'width') return

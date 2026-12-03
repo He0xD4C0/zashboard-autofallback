@@ -144,7 +144,17 @@ export type ManagedNode = {
   eligible: boolean
 }
 
+export type ExitVerification = {
+  nodeId: string
+  selectionId: string
+  previousId: string | null
+  status: 'pending' | 'verified' | 'failed'
+  checkedAt: string | null
+  reason: 'proxy' | 'tls' | 'timeout' | 'http' | 'route' | 'unconfirmed' | 'interrupted' | null
+}
+
 export type ManagedNodesState = ManagedRevision & {
+  exitVerification?: ExitVerification | null
   activeId: string | null
   preferredId: string | null
   autoFallback: boolean
@@ -153,7 +163,7 @@ export type ManagedNodesState = ManagedRevision & {
 }
 
 export type ManagedNodeChange =
-  | { action: 'select'; id: string; disconnect: boolean }
+  | { action: 'select'; id: string; disconnect: boolean; rollbackOf?: string }
   | { action: 'probe'; id?: string }
   | { action: 'mode'; enabled: boolean }
   | { action: 'interval'; seconds: number }

@@ -6,6 +6,42 @@
       <dd class="wrap-anywhere">{{ nodeName(state.activeId) }}</dd>
       <dt>{{ t('managedPreferredNode') }}</dt>
       <dd class="wrap-anywhere">{{ nodeName(state.preferredId) }}</dd>
+      <template v-if="state.activeId">
+        <dt>{{ t('managedExitVerification') }}</dt>
+        <dd class="min-w-0">
+          <p ref="verificationMessage" role="status" aria-atomic="true" tabindex="-1" class="wrap-anywhere">
+            <strong :class="{ 'text-error': verification?.status === 'failed' }">
+              {{ t(verificationLabels[verification?.status ?? 'unknown']) }}
+            </strong>
+            <span v-if="verification?.status === 'failed'">
+              · {{ t(reasonLabels[verification.reason ?? 'unconfirmed'] ?? reasonLabels.unconfirmed) }}
+            </span>
+            <time v-if="verification?.checkedAt" :datetime="verification.checkedAt">
+              · {{ formatChecked(verification.checkedAt, fullDate) }}
+            </time>
+          </p>
+          <div v-if="!state.autoFallback && (rollbackNode || canRecheck)" class="mt-1 flex flex-wrap gap-2">
+            <button
+              v-if="rollbackNode"
+              type="button"
+              class="btn btn-sm h-auto min-h-11 max-w-full py-1 text-start whitespace-normal wrap-anywhere"
+              :disabled="disabled"
+              @click="switchBack"
+            >
+              {{ t('managedExitRollback', { name: rollbackNode.name }) }}
+            </button>
+            <button
+              v-if="canRecheck"
+              type="button"
+              class="btn btn-sm min-h-11"
+              :disabled="disabled"
+              @click="recheck"
+            >
+              {{ t('managedExitRecheck') }}
+            </button>
+          </div>
+        </dd>
+      </template>
     </dl>
     <p v-if="state.autoFallback" class="text-sm opacity-80">
       {{ t('managedProxySelectionLocked') }}
@@ -40,7 +76,7 @@
               >
                 {{ node.name }}
               </span>
-              <CheckCircleIcon
+              <ArrowRightCircleIcon
                 v-if="node.id === state.activeId"
                 class="size-3.5 shrink-0"
                 :title="t('managedActiveNode')"
@@ -99,13 +135,14 @@
 <script setup lang="ts">
 import { copySorted } from '@/helper/array'
 import type { ManagedNode, ManagedNodeChange, ManagedNodesState } from '@/types/managed-panel'
-import { BoltIcon, CheckCircleIcon, StarIcon } from '@heroicons/vue/24/outline'
-import { computed, ref } from 'vue'
+import { BoltIcon, ArrowRightCircleIcon, StarIcon } from '@heroicons/vue/24/outline'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{
   state: ManagedNodesState
   disabled: boolean
+  running: boolean
   testingId?: string
   disconnectOnSelect?: boolean
 }>()
@@ -130,11 +167,71 @@ const visibleNodes = computed(() => {
   return filter ? nodes.filter((node) => node.name.toLocaleLowerCase().includes(filter)) : nodes
 })
 const statusLabels = {
-  unknown: 'diagnosticMissing',
-  healthy: 'diagnosticHealthy',
-  degraded: 'diagnosticDegraded',
-  unhealthy: 'managedNodeUnhealthy',
+  unknown: 'managedProbeUnknown',
+  healthy: 'managedProbePassed',
+  degraded: 'managedProbeDegraded',
+  unhealthy: 'managedProbeFailed',
 }
+
+const verificationMessage = useTemplateRef('verificationMessage')
+const verification = computed(() => {
+  const check = props.state.exitVerification
+  return props.running && check?.nodeId === props.state.activeId ? check : null
+})
+const verificationLabels = {
+  unknown: 'managedExitUnchecked',
+  pending: 'managedExitPending',
+  verified: 'managedExitVerified',
+  failed: 'managedExitFailed',
+} as const
+const reasonLabels = {
+  proxy: 'managedExitIssueProxy',
+  tls: 'managedExitIssueTls',
+  timeout: 'managedExitIssueTimeout',
+  http: 'managedExitIssueHttp',
+  route: 'managedExitIssueRoute',
+  unconfirmed: 'managedExitIssueUnconfirmed',
+  interrupted: 'managedExitIssueInterrupted',
+} as const
+const rollbackNode = computed(() => {
+  const check = verification.value
+  return check?.status === 'failed' && check.previousId !== check.nodeId
+    ? props.state.nodes.find((node) => node.id === check.previousId)
+    : undefined
+})
+
+const canRecheck = computed(() =>
+  props.running && props.state.activeId !== null && props.state.activeId === props.state.preferredId &&
+  (!verification.value || verification.value.status === 'failed'),
+)
+function recheck() {
+  if (props.disabled || props.state.autoFallback || !canRecheck.value || !props.state.activeId) return
+  verificationMessage.value?.focus()
+  emit('change', { action: 'select', id: props.state.activeId, disconnect: false })
+}
+
+function switchBack() {
+  const previous = rollbackNode.value
+  const check = verification.value
+  if (!previous || !check || selectionUnavailable(previous)) return
+  verificationMessage.value?.focus()
+  emit('change', {
+    action: 'select',
+    id: previous.id,
+    disconnect: props.disconnectOnSelect ?? false,
+    rollbackOf: check.selectionId,
+  })
+}
+
+watch(verification, (check, previous) => {
+  if (check?.status !== 'failed' ||
+    (previous?.status === 'failed' && previous.selectionId === check.selectionId)) return
+  const focused = document.activeElement
+  if (focused?.classList.contains('node-select') &&
+    focused.getAttribute('aria-labelledby') === headingId + '-' + check.nodeId) {
+    verificationMessage.value?.focus()
+  }
+}, { flush: 'post' })
 
 const statusDots = {
   healthy: 'bg-success',
